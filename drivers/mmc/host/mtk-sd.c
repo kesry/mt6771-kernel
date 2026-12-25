@@ -1500,6 +1500,66 @@ static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
 		msdc_recheck_sdio_irq(host);
 }
 
+/*
+ * A3 diagnostic (default off, see the module parameter below):
+ * msdc_cmd_done() reads SDC_RESP0 but only logs it from
+ * dev_dbg() on error, and microSD (MSDC1) fails mmc_app_cmd()'s R1_APP_CMD
+ * check while the controller reports no error at all. Print what was
+ * latched instead of guessing. See the patch header for what each field
+ * means.
+ */
+/*
+ * Off by default. This was written to chase one specific failure, and it logs
+ * every completed command (dense for the first 64, then one in 256) at KERN_ERR
+ * - which the console still prints at loglevel=4, so a card doing steady I/O
+ * turned the screen into a wall of "A3 rsp #N" lines.
+ *
+ * Turn it back on for a debugging boot with
+ *     mtk_sd.a3_dump_rsp=1
+ * on the kernel command line, or
+ *     echo 1 > /sys/module/mtk_sd/parameters/a3_dump_rsp
+ * at runtime.
+ */
+static bool a3_dump_rsp;
+module_param_named(a3_dump_rsp, a3_dump_rsp, bool, 0644);
+MODULE_PARM_DESC(a3_dump_rsp, "A3: log every latched MMC/SD response (default: off)");
+
+static void msdc_a3_dump_rsp(struct msdc_host *host, struct mmc_command *cmd,
+			     int events)
+{
+	static unsigned int n;
+	u32 ctl, top_cmd, loop, adv;
+
+	if (!a3_dump_rsp)
+		return;
+
+	/* Dense at the start, then once every 256 commands. */
+	n++;
+	if (n > 64 && (n & 0xff))
+		return;
+
+	adv = readl(host->base + SDC_ADV_CFG0);
+	dev_err(host->dev,
+		"A3 rsp #%u: op=%u arg=%08X flags=%08X ev=%08X er=%d rsp=%08X %08X %08X %08X adv=%08X crc=%02X idx=%02X endbit=%u\n",
+		n, cmd->opcode, cmd->arg, cmd->flags, (u32)events, cmd->error,
+		cmd->resp[0], cmd->resp[1], cmd->resp[2], cmd->resp[3],
+		adv, adv & 0x7f, (adv >> 7) & 0x3f, (adv >> 13) & 1);
+
+	if (n != 1 || !host->top_base)
+		return;
+
+	ctl = readl(host->top_base + EMMC_TOP_CONTROL);
+	top_cmd = readl(host->top_base + EMMC_TOP_CMD);
+	loop = readl(host->top_base + LOOP_TEST_CONTROL);
+	dev_err(host->dev,
+		"A3 top: ctl=%08X cmd=%08X loop=%08X (eMMC layout: RX_ENH=%u DAT_RXDLY_SEL=%u CMD_RXDLY_SEL=%u LOOP_EN_CLK=%u)\n",
+		ctl, top_cmd, loop,
+		(u32)!!(ctl & SDC_RX_ENH_EN),
+		(u32)!!(ctl & PAD_DAT_RD_RXDLY_SEL),
+		(u32)!!(top_cmd & PAD_CMD_RD_RXDLY_SEL),
+		(u32)!!(loop & LOOP_EN_SEL_CLK));
+}
+
 /* returns true if command is fully handled; returns false otherwise */
 static bool msdc_cmd_done(struct msdc_host *host, int events,
 			  struct mmc_request *mrq, struct mmc_command *cmd)
@@ -1542,6 +1602,8 @@ static bool msdc_cmd_done(struct msdc_host *host, int events,
 			rsp[0] = readl(host->base + SDC_RESP0);
 		}
 	}
+
+	msdc_a3_dump_rsp(host, cmd, events);
 
 	if (!sbc_error && !(events & MSDC_INT_CMDRDY)) {
 		if ((events & MSDC_INT_CMDTMO && !host->hs400_tuning) ||
