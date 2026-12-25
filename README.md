@@ -19,13 +19,6 @@
 - 适配内容参考旧项目：设备树（MT6771 / OPPO A3）、eMMC、PMIC MT6358、显示 / 触控、
   USB、Wi-Fi / BT（MT6631 / CONSYS / WMT）、VPU 等。
 
-## 凭据
-
-GitHub 凭据统一保存在工作区级 `security/`（`/workspace/oppoa3/security/`，三仓共用，权限 600），
-本仓库不保存凭据副本。`git config --local credential.helper` 指向
-`/workspace/oppoa3/security/git-credentials`，只对本仓库生效。
-凭据**禁止提交、禁止写进远程 URL、脚本参数或 commit message**。
-
 ## 约定
 
 - 构建产物不入库；构建放 CI / 远端构建机。
