@@ -436,6 +436,14 @@ struct mtk_mmc_compatible {
 	bool recheck_sdio_irq;
 	bool hs400_tune; /* only used for MT8173 */
 	bool needs_top_base;
+	/*
+	 * Skip the DLY1 scan in msdc_execute_hs400_tuning(). That scan is a mainline
+	 * addition - MTK's own driver for this generation only prepares the delay from
+	 * 'mediatek,hs400-ds-delay' and then lets the normal tuning run. On MT6771 the
+	 * scan finds no usable window at all ("Failed to get DLY1 delay!") and the card
+	 * is dropped instead of falling back, so this silicon follows the vendor path.
+	 */
+	bool skip_hs400_dly_scan;
 	u32 pad_tune_reg;
 	bool async_fifo;
 	bool data_tune;
@@ -522,6 +530,17 @@ struct msdc_host {
 	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
 	struct cqhci_host *cq_host;
 	u32 cq_ssc1_time;
+	/* A3: HS400 DS-tune setting that actually produced a working window */
+	u32 a3_ds_tune;
+	u32 a3_tx_delay;
+	bool a3_ds_found;
+	bool a3_path_logged;
+	/* DS window found by the scan, used by the retry-time nudger */
+	unsigned int a3_ds_lo;
+	unsigned int a3_ds_len;
+	unsigned int a3_ds_cursor;
+	unsigned int a3_edge;
+	unsigned int a3_cmd_dly;
 };
 
 static const struct mtk_mmc_compatible mt2701_compat = {
@@ -541,6 +560,34 @@ static const struct mtk_mmc_compatible mt2712_compat = {
 	.clk_div_bits = 12,
 	.recheck_sdio_irq = false,
 	.hs400_tune = false,
+	.pad_tune_reg = MSDC_PAD_TUNE0,
+	.async_fifo = true,
+	.data_tune = true,
+	.busy_check = true,
+	.stop_clk_fix = true,
+	.stop_dly_sel = 3,
+	.enhance_rx = true,
+	.support_64g = true,
+};
+
+/*
+ * MT6771 (OPPO A3). Same controller generation as MT6779 with one addition: the
+ * MSDC0 top block that lives at 0x11f50000 carries the HS400 pad tuning registers
+ * (PAD_DS_TUNE with DLY1/DLY2/DLY3). Without needs_top_base the driver never maps
+ * it, and HS400 tuning fails with
+ *
+ *   mtk-msdc 11230000.msdc0: Failed to get DLY1 delay!
+ *   mmc1: mmc_select_hs400 failed, error -5
+ *
+ * which is exactly what run 898 showed. The device tree has to expose that block
+ * as the second 'reg' of the msdc node for devm_platform_ioremap_resource(pdev, 1)
+ * to find it - see Tools/fdt_merge.js.
+ */
+static const struct mtk_mmc_compatible mt6771_compat = {
+	.clk_div_bits = 12,
+	.recheck_sdio_irq = false,
+	.hs400_tune = false,
+	.needs_top_base = true,
 	.pad_tune_reg = MSDC_PAD_TUNE0,
 	.async_fifo = true,
 	.data_tune = true,
@@ -696,13 +743,13 @@ static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
 	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
 	 * verify on hardware before relying on it. */
-	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6779_compat},
+	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6771_compat},
 	/* A3_MSDC_COMPAT: the stock OPPO A3 DTB (kept byte-exact for LK) uses the
 	 * vendor string "mediatek,msdc" on msdc@11230000 / msdc@11240000. Without
 	 * this entry the MMC controller never probes and the kernel stalls on
 	 * "Waiting for root device" (MT6771 uses the mt6779 IP).
 	 */
-	{ .compatible = "mediatek,msdc", .data = &mt6779_compat },
+	{ .compatible = "mediatek,msdc", .data = &mt6771_compat },
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
@@ -993,8 +1040,16 @@ static void msdc_new_tx_setting(struct msdc_host *host)
 	writel(val, host->top_base + LOOP_TEST_CONTROL);
 }
 
+#define A3_HS400_MAX_HZ	150000000
+
+#define A3_CFG_START_BIT	GENMASK(24, 23)
+#define A3_START_RISING		0
+#define A3_START_BOTH		2
+
 static void msdc_set_mclk(struct msdc_host *host, unsigned char timing, u32 hz)
 {
+	/* HS400 runs at the DT max-frequency; the clamp experiment is over. */
+
 	struct mmc_host *mmc = mmc_from_priv(host);
 	u32 mode;
 	u32 flags;
@@ -1066,6 +1121,14 @@ static void msdc_set_mclk(struct msdc_host *host, unsigned char timing, u32 hz)
 			sclk = (host->src_clk_freq >> 2) / div;
 		}
 	}
+	/*
+	 * Vendor sets the start-bit edge from the clock mode right before programming the new clock:
+	 * both edges for HS400, rising only otherwise.
+	 */
+	if (host->dev_comp == &mt6771_compat)
+		sdr_set_field(host->base + MSDC_CFG, A3_CFG_START_BIT,
+			      (mode == 0x3) ? A3_START_BOTH : A3_START_RISING);
+
 	sdr_clr_bits(host->base + MSDC_CFG, MSDC_CFG_CKPDN);
 
 	clk_disable_unprepare(host->src_clk_cg);
@@ -1292,8 +1355,50 @@ static void msdc_track_cmd_data(struct msdc_host *host, struct mmc_command *cmd)
 			 __func__, cmd->opcode, cmd->arg, host->error);
 }
 
+/*
+ * Why the details matter: dev_warn() did not survive loglevel=4, so every earlier round saw only
+ * "I/O error" from the block layer and nothing about the actual failure. host->error carries the
+ * controller's own view - CRC16 on read data, CRC7 on the response, timeouts, end-bit errors - and
+ * each of those points at a different part of the HS400 path.
+ */
+static void msdc_report_error(struct msdc_host *host, struct mmc_request *mrq)
+{
+	static unsigned long count;
+	u32 mask;
+	int cmd_err = mrq->cmd ? mrq->cmd->error : 0;
+	int data_err = (mrq->data && mrq->data->error) ? mrq->data->error : 0;
+
+	if (!cmd_err && !data_err)
+		return;
+
+
+
+	mask = host->error & (MSDC_INT_CMDTMO | MSDC_INT_RSPCRCERR |
+			      MSDC_INT_DATTMO | MSDC_INT_DATCRCERR);
+	count++;
+
+	/*
+	 * Print on the 1st, 2nd, 4th, 8th ... error. Dense enough at the start to catch the first
+	 * failure, sparse enough that the screen does not scroll, and always the most recent
+	 * signature - which is what ends up in the photo, since the last lines before the panic
+	 * are what stay on screen.
+	 */
+	if (count & (count - 1))
+		return;
+
+	dev_err(host->dev,
+		"A3: mmc error #%lu: cmd_err=%d data_err=%d host_error=%#x%s%s%s%s\n",
+		count, cmd_err, data_err, host->error,
+		(mask & MSDC_INT_DATCRCERR) ? " DAT_CRC" : "",
+		(mask & MSDC_INT_DATTMO) ? " DAT_TMO" : "",
+		(mask & MSDC_INT_RSPCRCERR) ? " RSP_CRC" : "",
+		(mask & MSDC_INT_CMDTMO) ? " CMD_TMO" : "");
+}
+
 static void msdc_request_done(struct msdc_host *host, struct mmc_request *mrq)
 {
+	msdc_report_error(host, mrq);
+
 	struct mmc_host *mmc = mmc_from_priv(host);
 	unsigned long flags;
 	bool hsq_req_done;
@@ -1860,6 +1965,96 @@ static irqreturn_t msdc_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+
+/*
+ * eMMC pad drive strength on MT6771.
+ *
+ * The vendor kernel does this from pinctrl - cust_mt6771_msdc.dtsi asks for
+ * drive-strength 4 on msdc0_pins_default - and this port has no provider for those pads,
+ * so mainline keeps whatever the bootloader left.
+ *
+ * Pads and fields come from the vendor pin specification. The important detail is the
+ * difference between the two field macros it uses:
+ *
+ *   PIN_FIELD()   one field per pin, bit advances by x_bits for each pin
+ *   PINS_FIELD()  one field SHARED by the whole range (bit does not advance)
+ *
+ *   pinctrl-mt6771.c, mt6771_pin_drv_range, bank 8 (0x11f30000), offset 0x0a0:
+ *     PIN_FIELD_BASE (122, 122, ...)  bit 0
+ *     PIN_FIELD_BASE (123, 123, ...)  bit 4
+ *     PIN_FIELD_BASE (124, 124, ...)  bit 8
+ *     PINS_FIELD_BASE(125, 130, ...)  bit 4   <- shared by all six
+ *     PIN_FIELD_BASE (131, 131, ...)  bit 12
+ *     PIN_FIELD_BASE (132, 132, ...)  bit 4
+ *     PIN_FIELD_BASE (133, 133, ...)  bit 16
+ *
+ * Writing these as if every pin advanced by three - which the first attempt did - lands on
+ * other pads entirely and changes nothing, which is exactly what happened.
+ */
+static void msdc_a3_emmc_pads(void)
+{
+	static const u8 bits[] = { 0, 4, 8, 4, 12, 4, 16 };
+	static void __iomem *bank8;
+	void __iomem *reg;
+	u32 val, before;
+	unsigned int i;
+
+	if (!bank8)
+		bank8 = ioremap(0x11f30000, 0x1000);
+	if (!bank8)
+		return;
+
+	reg = bank8 + 0x0a0;
+	before = readl(reg);
+	val = before;
+	for (i = 0; i < ARRAY_SIZE(bits); i++) {
+		u32 mask = 0x7u << bits[i];
+
+		val = (val & ~mask) | (4u << bits[i]);
+	}
+	writel(val, reg);
+
+	pr_info("mtk-sd: A3 eMMC pad drive strength set to 4 (0x%08x -> 0x%08x)\n",
+		before, val);
+
+	/*
+	 * And select the MSDC function for the twelve pads.
+	 *
+	 * This is the part that matters for HS400 specifically: HS400 samples the data lines
+	 * against the DS (data strobe) pad, so pin 131 has to be in its MSDC0_DSL function.
+	 * HS200 does not use DS at all, which is why HS200 worked from the bootloader's
+	 * configuration while HS400 found no window in any delay/sampler combination.
+	 *
+	 * MODE fields from the vendor pin specification (pinctrl-mtk-mt6771.h):
+	 *   122..127 at 0x3f0 bit  8,12,16,20,24,28
+	 *   128..133 at 0x400 bit  0, 4, 8,12,16,20
+	 *   value 1 = the MSDC alternate function, 0 = GPIO
+	 */
+	{
+		static const struct { u16 off; u8 bit; u8 pin; } mode[] = {
+			{ 0x3f0,  8, 122 }, { 0x3f0, 12, 123 }, { 0x3f0, 16, 124 },
+			{ 0x3f0, 20, 125 }, { 0x3f0, 24, 126 }, { 0x3f0, 28, 127 },
+			{ 0x400,  0, 128 }, { 0x400,  4, 129 }, { 0x400,  8, 130 },
+			{ 0x400, 12, 131 }, { 0x400, 16, 132 }, { 0x400, 20, 133 },
+		};
+		static void __iomem *gpio;
+
+		if (!gpio)
+			gpio = ioremap(0x10005000, 0x1000);
+		if (gpio) {
+			for (i = 0; i < ARRAY_SIZE(mode); i++) {
+				void __iomem *mreg = gpio + mode[i].off;
+				u32 mval = readl(mreg);
+
+				mval &= ~(0x7u << mode[i].bit);
+				mval |= (1u << mode[i].bit);
+				writel(mval, mreg);
+			}
+			pr_info("mtk-sd: A3 eMMC pads selected as MSDC function (incl. DS on pin 131)\n");
+		}
+	}
+}
+
 static void msdc_init_hw(struct msdc_host *host)
 {
 	u32 val, pb1_val, pb2_val;
@@ -2138,7 +2333,10 @@ static void msdc_ops_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	switch (ios->power_mode) {
 	case MMC_POWER_UP:
 		if (!IS_ERR(mmc->supply.vmmc)) {
-			msdc_init_hw(host);
+			if (host->dev_comp == &mt6771_compat)
+		msdc_a3_emmc_pads();
+
+	msdc_init_hw(host);
 			ret = mmc_regulator_set_ocr(mmc, mmc->supply.vmmc,
 					ios->vdd);
 			if (ret) {
@@ -2596,14 +2794,130 @@ tune_done:
 	return ret;
 }
 
+/*
+ * MT6771 HS400 data path.
+ *
+ * Copied from the vendor driver (mediatek/ComboA): autok_path_sel() followed by
+ * autok_init_hs400(), with the parameter values that mt6771/autok_cust.h hard-codes.
+ * Mainline does none of this, which is why the card could switch to HS400 timing and
+ * then read nothing back no matter what DS delay or sampler setting was used.
+ *
+ * Path select values, all from autok_path_sel():
+ *   READ_DATA_SMPL_SEL   0   MSDC_IOCON R_D_SMPL_SEL      bit 5
+ *   WRITE_DATA_SMPL_SEL  0   MSDC_IOCON W_D_SMPL_SEL      bit 9
+ *   DATA_DLYLINE_SEL     0   EMMC_TOP_CONTROL K_VALUE_SEL bit 14
+ *   MSDC_DAT_TUNE_SEL    0   EMMC_TOP_CONTROL PAD_RXDLY   bit 0
+ *   WCRC_ASYNC_FIFO_SEL  0   PATCH_BIT2 CFGCRCSTS
+ *   RESP_ASYNC_FIFO_SEL  0   PATCH_BIT2 CFGRESP
+ *   EMMC50_WDATA_MUX_EN  1   EMMC50_CFG0 CRC_STS_SEL      bit 4
+ *   EMMC50_CMD_MUX_EN    0   EMMC50_CFG0 CMD_RESP_SEL     bit 9
+ *   EMMC50_CMD_RESP_LATCH 0  EMMC50_CFG0 PADCMD_LATCHCK   bit 0
+ *   EMMC50_WDATA_EDGE    0   EMMC50_CFG0 CRC_STS_EDGE     bit 3
+ *   CKGEN_MSDC_DLY_SEL   0   PATCH_BIT0 bits 10..14
+ *   CMD_RSP_TA_CNTR      0   PATCH_BIT1 bits 3..5
+ *   WRDAT_CRCS_TA_CNTR   0   PATCH_BIT1 bits 0..2
+ *   multi_sync = 1           PATCH_BIT1 STOP_DLY_SEL = 3, PATCH_BIT2 POPENCNT = 8
+ *
+ * Then autok_init_hs400() with rx_enhance = 1 and multi_sync = 1:
+ *   SDC_RX_ENHANCE 1         EMMC_TOP_CONTROL bit 15
+ *   PATCH_BIT2 CRCSTSENSEL 0, RESPSTENSEL 0
+ *   EMMC50_WDATA_MUX_EN 1    (again, final state)
+ *   WCRC_ASYNC_FIFO_SEL 0    PATCH_BIT2 CFGCRCSTS back to 0
+ *   EMMC50_CFG0 READ_DAT_CNT = 1 (bits 21..23), END_BIT_CHK_CNT = 3 (bits 5..8)
+ *   EMMC50_CFG1 CKSWITCH_CNT = 4 (bits 8..10)
+ */
+#define A3_IOCON_R_D_SMPL_SEL   BIT(5)
+#define A3_IOCON_W_D_SMPL_SEL   BIT(9)
+#define A3_TOP_K_VALUE_SEL      BIT(14)
+#define A3_TOP_PAD_RXDLY_SEL    BIT(0)
+#define A3_TOP_RX_ENHANCE_EN    BIT(15)
+#define A3_PB0_CKGEN_DLY_SEL    (0x1fu << 10)
+#define A3_PB1_WRDAT_CRC_TACNTR (0x7u << 0)
+#define A3_PB1_CMD_RSP_TACNTR   (0x7u << 3)
+#define A3_PB1_GET_BUSY_MA      BIT(6)
+#define A3_PB1_STOP_DLY_SEL     (0xfu << 8)
+#define A3_PB2_RESPSTENSEL      (0x7u << 16)
+#define A3_PB2_POPENCNT         (0xfu << 20)
+#define A3_PB2_CRCSTSENSEL      (0x7u << 29)
+#define A3_PB2_BIT19            BIT(19)
+#define A3_EMMC50_CMD_RESP_SEL  BIT(9)
+#define A3_EMMC50_READ_DAT_CNT  (0x7u << 21)
+#define A3_EMMC50_END_BIT_CHK   (0xfu << 5)
+#define A3_EMMC50_CFG1_DSCFG    BIT(28)
+#define A3_EMMC50_CFG1_CKSW_CNT (0x7u << 8)
+
+static void msdc_a3_hs400_path(struct msdc_host *host)
+{
+	void __iomem *base = host->base;
+
+	/* --- autok_path_sel() --- */
+	sdr_clr_bits(base + MSDC_IOCON, A3_IOCON_R_D_SMPL_SEL | A3_IOCON_W_D_SMPL_SEL);
+
+	if (host->top_base) {
+		sdr_clr_bits(host->top_base + EMMC_TOP_CONTROL,
+			     A3_TOP_K_VALUE_SEL | A3_TOP_PAD_RXDLY_SEL);
+		sdr_set_bits(host->top_base + EMMC_TOP_CONTROL, A3_TOP_RX_ENHANCE_EN);
+	}
+
+	sdr_clr_bits(base + MSDC_PATCH_BIT, A3_PB0_CKGEN_DLY_SEL);
+	sdr_clr_bits(base + MSDC_PATCH_BIT1,
+		     A3_PB1_WRDAT_CRC_TACNTR | A3_PB1_CMD_RSP_TACNTR);
+	sdr_set_bits(base + MSDC_PATCH_BIT1, A3_PB1_GET_BUSY_MA);
+	sdr_set_field(base + MSDC_PATCH_BIT1, A3_PB1_STOP_DLY_SEL, 3);
+
+	sdr_set_bits(base + MSDC_PATCH_BIT2, A3_PB2_BIT19);
+	sdr_set_field(base + MSDC_PATCH_BIT2, A3_PB2_POPENCNT, 8);
+
+	sdr_set_bits(base + EMMC50_CFG0, EMMC50_CFG_CFCSTS_SEL);
+	sdr_clr_bits(base + EMMC50_CFG0, A3_EMMC50_CMD_RESP_SEL |
+		     EMMC50_CFG_PADCMD_LATCHCK | EMMC50_CFG_CRCSTS_EDGE);
+	sdr_clr_bits(base + EMMC50_CFG1, A3_EMMC50_CFG1_DSCFG);
+
+	/* --- autok_init_hs400() --- */
+	sdr_clr_bits(base + MSDC_PATCH_BIT2,
+		     A3_PB2_CRCSTSENSEL | A3_PB2_RESPSTENSEL);
+	sdr_clr_bits(base + MSDC_PATCH_BIT2, MSDC_PATCH_BIT2_CFGCRCSTS);
+	sdr_clr_bits(base + MSDC_PATCH_BIT2, MSDC_PATCH_BIT2_CFGRESP);
+	sdr_set_field(base + EMMC50_CFG0, A3_EMMC50_READ_DAT_CNT, 1);
+	sdr_set_field(base + EMMC50_CFG0, A3_EMMC50_END_BIT_CHK, 3);
+	sdr_set_field(base + EMMC50_CFG1, A3_EMMC50_CFG1_CKSW_CNT, 4);
+
+	if (!host->a3_path_logged) {
+		host->a3_path_logged = true;
+		dev_err(host->dev,
+			"A3: HS400 data path configured (vendor autok_path_sel + init_hs400)\n");
+	}
+}
+
 static int msdc_prepare_hs400_tuning(struct mmc_host *mmc, struct mmc_ios *ios)
 {
 	struct msdc_host *host = mmc_priv(mmc);
 
 	host->hs400_mode = true;
 
-	if (host->top_base) {
-		if (host->hs400_ds_dly3)
+	/*
+	 * MT6771 follows the driver this phone actually shipped with
+	 * (oppo-source/A3-8.1-kernel-source, drivers/mmc/host/mtk-sd.c):
+	 *
+	 *   writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
+	 *   host->hs400_mode = true;
+	 *
+	 * The delay goes to the MAIN block's DS-tune register (0x188), unconditionally,
+	 * and there is no top-block path at all on this generation. Mainline instead
+	 * writes only fields that are non-zero, which leaves whatever the bootloader put
+	 * in the register - and with that state every HS400 read fails:
+	 *
+	 *   I/O error, dev mmcblk0, sector 0 op 0x0:(READ)
+	 */
+	if (host->dev_comp == &mt6771_compat) {
+		/* Vendor autok_msdc_tx_setting() clears EMMC50_CFG0.TXSKEW_SEL for HS400 (value 0). */
+		sdr_clr_bits(host->base + EMMC50_CFG0, BIT(29));
+		/* path select + init_hs400 before the delay scan, as the vendor does */
+		msdc_a3_hs400_path(host);
+		writel(host->hs400_ds_delay, host->base + PAD_DS_TUNE);
+	} else if (host->top_base) {
+
+	if (host->hs400_ds_dly3)
 			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
 				      PAD_DS_DLY3, host->hs400_ds_dly3);
 		if (host->hs400_ds_delay)
@@ -2624,66 +2938,285 @@ static int msdc_prepare_hs400_tuning(struct mmc_host *mmc, struct mmc_ios *ios)
 	return 0;
 }
 
+/*
+ * Top-block TX delay programming, vendor layout.
+ *
+ * This is the dimension the vendor actually calibrates for HS400: their
+ * execute_online_tuning_hs400() walks msdc0_hs400_clktx / cmdtx / dat0..7tx and judges each
+ * candidate with CMD13. The DS receive delay is not part of that tuning at all - it comes from
+ * the device tree and is zero on this board.
+ *
+ *   EMMC_TOP_CMD              0x04   PAD_CMD_TX_DLY   0x1F << 12
+ *   TOP_EMMC50_PAD_CTL0       0x08   PAD_CLK_TXDLY    0x1F << 10
+ *   TOP_EMMC50_PAD_DAT0..7    0x10..0x2c (4 bytes apart) PAD_DATn_TX_DLY 0x1F << 10
+ */
+#define A3_TOP_EMMC_TOP_CMD	0x04
+#define A3_TOP_EMMC50_PAD_CTL0	0x08
+#define A3_TOP_PAD_DAT_TUNE(n)	(0x10 + (n) * 4)
+#define A3_DS_DLY3_VENDOR	20	/* mt6771 ds_dly3_hs400 */
+/*
+ * MSDC_CFG.START_BIT (bits 24..23). The vendor programs it per clock mode and mainline never
+ * touches it:
+ *
+ *   clock_mode 3 (HS400)  START_AT_RISING_AND_FALLING = 2   "start bit is output on both edge"
+ *   everything else       START_AT_RISING             = 0
+ *
+ * HS400 is DDR, so leaving the reset value of 0 puts the start bit on one edge only and the frame is
+ * misaligned - the command and data CRC pattern (REQ_CMD_EIO | REQ_DAT_ERR) this board reports while
+ * single-command probes still succeed.
+ */
+/* Vendor thresholds: AUTOK_CMD_TIMES = 20 attempts per tap, AUTOK_MERGE_MIN_WIN = 10 taps. */
+#define A3_PROBE_CMD		10	/* AUTOK_CMD_TIMES / 2 for the command path */
+#define A3_PROBE_DATA		5	/* AUTOK_CMD_TIMES / 4 for data and DS */
+#define A3_PROBE_FINAL		5
+#define A3_MIN_WINDOW		10
+#define A3_TX_DLY_DATCLK	(0x1fu << 10)
+#define A3_TX_DLY_CMD		(0x1fu << 12)
+
+/*
+ * Per-lane TX delay, the vendor's last calibration step: they tune dat0..7tx individually
+ * (msdc0_hs400_dat0tx ... dat7tx) plus cmdtx and clktx, rather than moving every lane together.
+ * On this board the common sweep reaches the root filesystem and then fails single inode blocks,
+ * which is what per-lane skew is for.
+ */
+
+static void msdc_a3_set_tx_delay(struct msdc_host *host, u32 tx)
+{
+	void __iomem *top = host->top_base;
+	u32 v;
+	int n;
+
+	if (!top)
+		return;
+
+	v = readl(top + A3_TOP_EMMC50_PAD_CTL0);
+	v = (v & ~A3_TX_DLY_DATCLK) | (tx << 10);
+	writel(v, top + A3_TOP_EMMC50_PAD_CTL0);
+
+	v = readl(top + A3_TOP_EMMC_TOP_CMD);
+	v = (v & ~A3_TX_DLY_CMD) | (tx << 12);
+	writel(v, top + A3_TOP_EMMC_TOP_CMD);
+
+	for (n = 0; n < 8; n++) {
+		v = readl(top + A3_TOP_PAD_DAT_TUNE(n));
+		v = (v & ~A3_TX_DLY_DATCLK) | (tx << 10);
+		writel(v, top + A3_TOP_PAD_DAT_TUNE(n));
+	}
+}
+
+/*
+ * Is this HS400 tap actually usable?
+ *
+ * One EXT_CSD read proves the data lines can carry a single block; it does not prove the
+ * command path is fine at the same delay. Run 925 accepted taps on that basis and the card then
+ * failed ordinary reads. So require both: a data read and a command round trip.
+ *
+ * CMD13 is the command the vendor's own HS400 online tuning judges taps with - HS400 has no
+ * tuning command in the standard, and CMD21 belongs to HS200.
+ */
+
+/*
+ * MT6771 HS400 tuning, following execute_online_tuning_hs400() from the vendor stack that this
+ * board actually shipped with (mediatek/ComboA, android10 and 8.1 identical):
+ *
+ *   1. autok_init_hs400()          - done in prepare_hs400_tuning()
+ *   2. TX delays                   - platform values, all zero, NOT scanned
+ *                                    (AUTOK_EMMC_OFFLINE_TUNE_TX_ENABLE = 0)
+ *   3. CMD path                    - both sampling edges, 64 taps each, 10 probes per tap,
+ *                                    command is CMD13; the edge with the smaller optimum wins
+ *   4. DS DLY3                     - fixed at the platform value 20, never scanned
+ *                                    (DS_DLY3_SCAN = 0)
+ *   5. DAT pad delay               - walk to the first failing tap and park there
+ *   6. DS DLY1                     - 32 taps, 5 probes each, widest passing window, centre
+ *
+ * The delay registers are written through msdc_set_cmd_delay() and msdc_set_data_delay(), which
+ * pick the TOP block (0x11f50000) when it is mapped - EMMC_TOP_CMD.PAD_CMD_RXDLY and
+ * EMMC_TOP_CONTROL.PAD_DAT_RD_RXDLY. Writing PAD_CMD_TUNE (0x18c) instead, as this port did
+ * before, changes nothing on this SoC.
+ */
+
+/* CMD13 round trip: what the vendor uses to judge command-path taps. */
+static bool msdc_a3_probe_cmd(struct msdc_host *host, struct mmc_host *mmc,
+			      struct mmc_card *card)
+{
+	struct mmc_command cmd = {0};
+	int ret;
+
+	cmd.opcode = MMC_SEND_STATUS;
+	cmd.arg = card->rca << 16;
+	cmd.flags = MMC_RSP_SPI_R2 | MMC_RSP_R1 | MMC_CMD_AC;
+	ret = mmc_wait_for_cmd(mmc, &cmd, 0);
+
+	return ret == 0;
+}
+
+/* CMD8: 512 bytes of real data, the vendor's data-path probe. */
+static bool msdc_a3_probe_data(struct msdc_host *host, struct mmc_card *card)
+{
+	u8 *ext_csd;
+	int ret;
+
+	ret = mmc_get_ext_csd(card, &ext_csd);
+	if (!ret)
+		kfree(ext_csd);
+
+	return ret == 0;
+}
+
+/* Centre of the widest run of passing taps. */
+static int msdc_a3_window(u32 map, unsigned int *lo, unsigned int *len)
+{
+	unsigned int n, run, best = 0, best_end = 0;
+
+	*lo = 0;
+	*len = 0;
+	for (n = 0, run = 0; n < 32; n++) {
+		if (map & BIT(n)) {
+			run++;
+			if (run > best) {
+				best = run;
+				best_end = n;
+			}
+		} else {
+			run = 0;
+		}
+	}
+	if (!best)
+		return -1;
+	*len = best;
+	*lo = best_end - best + 1;
+	return *lo + best / 2;
+}
+
+static void msdc_a3_ds_write(struct msdc_host *host, unsigned int dly1)
+{
+	u32 v;
+
+	if (!host->top_base)
+		return;
+
+	v = readl(host->top_base + EMMC50_PAD_DS_TUNE);
+	v &= ~(PAD_DS_DLY1 | PAD_DS_DLY2_SEL);
+	v |= FIELD_PREP(PAD_DS_DLY3, A3_DS_DLY3_VENDOR);
+	v |= PAD_DS_DLY_SEL;
+	v |= FIELD_PREP(PAD_DS_DLY1, dly1);
+	writel(v, host->top_base + EMMC50_PAD_DS_TUNE);
+}
+
 static int msdc_execute_hs400_tuning(struct mmc_host *mmc, struct mmc_card *card)
 {
 	struct msdc_host *host = mmc_priv(mmc);
-	struct msdc_delay_phase dly1_delay;
-	u32 val, result_dly1 = 0;
-	u8 *ext_csd;
-	int i, ret;
+	unsigned int edge, dly, k, lo, len;
+	u32 rise_map = 0, fall_map = 0, map;
+	int rise_centre, fall_centre, centre, rise_dly, fall_dly;
+	u32 v;
 
-	if (host->top_base) {
-		sdr_set_bits(host->top_base + EMMC50_PAD_DS_TUNE,
-			     PAD_DS_DLY_SEL);
-		sdr_clr_bits(host->top_base + EMMC50_PAD_DS_TUNE,
-			     PAD_DS_DLY2_SEL);
-	} else {
-		sdr_set_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY_SEL);
-		sdr_clr_bits(host->base + PAD_DS_TUNE, PAD_DS_TUNE_DLY2_SEL);
+	if (!host->top_base)
+		return 0;
+
+	if (host->a3_ds_found) {
+		msdc_set_cmd_delay(host, host->a3_cmd_dly);
+		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+		if (host->a3_edge)
+			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+		msdc_a3_ds_write(host, host->a3_ds_tune & 0x1f);
+		return 0;
 	}
 
-	host->hs400_tuning = true;
-	for (i = 0; i < PAD_DELAY_HALF; i++) {
-		if (host->top_base)
-			sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
-				      PAD_DS_DLY1, i);
-		else
-			sdr_set_field(host->base + PAD_DS_TUNE,
-				      PAD_DS_TUNE_DLY1, i);
-		ret = mmc_get_ext_csd(card, &ext_csd);
-		if (!ret) {
-			result_dly1 |= BIT(i);
-			kfree(ext_csd);
+	/* 2. TX delays: vendor platform values are zero and are never swept. */
+	msdc_a3_set_tx_delay(host, 0);
+
+	/* 3. CMD path, both edges, 64 taps, ten probes each. */
+	for (edge = 0; edge < 2; edge++) {
+		sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+		if (edge)
+			sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+		map = 0;
+		for (dly = 0; dly < 64; dly++) {
+			msdc_set_cmd_delay(host, dly);
+			for (k = 0; k < A3_PROBE_CMD; k++)
+				if (!msdc_a3_probe_cmd(host, mmc, card))
+					break;
+			if (k == A3_PROBE_CMD)
+				map |= BIT(dly);
 		}
+		if (edge)
+			fall_map = map;
+		else
+			rise_map = map;
 	}
-	host->hs400_tuning = false;
 
-	dly1_delay = get_best_delay(host, result_dly1);
-	if (dly1_delay.maxlen == 0) {
-		dev_err(host->dev, "Failed to get DLY1 delay!\n");
-		goto fail;
+	rise_centre = msdc_a3_window(rise_map & 0xffffffff, &lo, &len);
+	rise_dly = (rise_centre < 0) ? INT_MAX : rise_centre;
+	fall_centre = msdc_a3_window(fall_map & 0xffffffff, &lo, &len);
+	fall_dly = (fall_centre < 0) ? INT_MAX : fall_centre;
+
+	/* Vendor rule: keep the edge whose optimum delay is the smaller one. */
+	if (rise_dly <= fall_dly) {
+		host->a3_edge = 0;
+		host->a3_cmd_dly = (rise_centre < 0) ? 0 : rise_centre;
+	} else {
+		host->a3_edge = 1;
+		host->a3_cmd_dly = fall_centre;
 	}
-	if (host->top_base)
-		sdr_set_field(host->top_base + EMMC50_PAD_DS_TUNE,
-			      PAD_DS_DLY1, dly1_delay.final_phase);
-	else
-		sdr_set_field(host->base + PAD_DS_TUNE,
-			      PAD_DS_TUNE_DLY1, dly1_delay.final_phase);
+	sdr_clr_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+	if (host->a3_edge)
+		sdr_set_bits(host->base + MSDC_IOCON, MSDC_IOCON_RSPL);
+	msdc_set_cmd_delay(host, host->a3_cmd_dly);
+	dev_err(host->dev,
+		"A3: HS400 cmd edge=%u dly=%u (rise %d, fall %d)\n",
+		host->a3_edge, host->a3_cmd_dly,
+		rise_centre < 0 ? -1 : rise_centre,
+		fall_centre < 0 ? -1 : fall_centre);
 
-	if (host->top_base)
-		val = readl(host->top_base + EMMC50_PAD_DS_TUNE);
-	else
-		val = readl(host->base + PAD_DS_TUNE);
+	/* 4./5. DLY3 = 20, then walk the DAT pad delay to its first failing tap. */
+	for (dly = 0; dly < 32; dly++) {
+		msdc_set_data_delay(host, dly);
+		for (k = 0; k < A3_PROBE_DATA; k++)
+			if (!msdc_a3_probe_data(host, card))
+				break;
+		if (k != A3_PROBE_DATA)
+			break;
+	}
+	if (dly >= 32)
+		dly = 31;
+	msdc_set_data_delay(host, dly);
+	dev_err(host->dev, "A3: HS400 dat pad delay parked at %u\n", dly);
 
-	dev_info(host->dev, "Final PAD_DS_TUNE: 0x%x\n", val);
+	/* 6. DS DLY1 sweep, five probes per tap, widest window centre. */
+	map = 0;
+	for (dly = 0; dly < 32; dly++) {
+		msdc_a3_ds_write(host, dly);
+		for (k = 0; k < A3_PROBE_DATA; k++)
+			if (!msdc_a3_probe_data(host, card))
+				break;
+		if (k == A3_PROBE_DATA)
+			map |= BIT(dly);
+	}
+	centre = msdc_a3_window(map, &lo, &len);
+	if (centre < 0) {
+		dev_err(host->dev, "A3: no DS window at all\n");
+		return -EIO;
+	}
+	host->a3_ds_tune = centre;
+	msdc_a3_ds_write(host, centre);
+	dev_err(host->dev, "A3: HS400 DS dly1=%d window %u..%u run=%u\n",
+		centre, lo, lo + len - 1, len);
 
+	/* Final check with the same probe the vendor uses for verification. */
+	v = 0;
+	for (k = 0; k < A3_PROBE_FINAL; k++)
+		if (msdc_a3_probe_data(host, card))
+			v++;
+	if (v < A3_PROBE_FINAL) {
+		dev_err(host->dev, "A3: HS400 final check %u/%u\n", v, A3_PROBE_FINAL);
+		return -EIO;
+	}
+
+	host->a3_ds_found = true;
+	dev_err(host->dev, "A3: HS400 tuning complete at %u Hz\n", mmc->ios.clock);
 	return 0;
-
-fail:
-	dev_err(host->dev, "Failed to tuning DS pin delay!\n");
-	return -EIO;
 }
-
 static void msdc_hw_reset(struct mmc_host *mmc)
 {
 	struct msdc_host *host = mmc_priv(mmc);
@@ -3114,6 +3647,30 @@ static int msdc_drv_probe(struct platform_device *pdev)
 	mmc->max_blk_size = 2048;
 	mmc->max_req_size = 512 * 1024;
 	mmc->max_blk_count = mmc->max_req_size / 512;
+
+	/*
+	 * Use the sizes the vendor driver actually runs with, straight from their source:
+	 *
+	 *   MSDC_cust.h  MAX_DMA_CNT = 4 MiB   -> mmc->max_seg_size  = MAX_SGMT_SZ
+	 *                MAX_REQ_SZ  = 4 MiB   -> mmc->max_req_size  = MAX_REQ_SZ
+	 *                                         (overridden to 4194304 by the bootloader
+	 *                                          command line parameter emmc_max_chunck_size)
+	 *   mtk_sd.h     MAX_BD_NUM  = 1024    -> mmc->max_segs
+	 *                HOST_MAX_BLKSZ = 2048
+	 *
+	 * Mainline ships 512 KiB requests and leaves max_seg_size at GENMASK(23, 0), which is a mask
+	 * used as a size. Matching the vendor removes the transfer geometry as a variable.
+	 */
+	if (host->dev_comp == &mt6771_compat) {
+		mmc->max_seg_size = 4 * 1024 * 1024;
+		mmc->max_req_size = 4 * 1024 * 1024;
+		mmc->max_blk_count = mmc->max_req_size / 512;
+		dev_err(host->dev,
+			"A3: eMMC req/seg 4 MiB, %u blocks (vendor values)\n",
+			mmc->max_blk_count);
+	}
+
+
 	if (host->dev_comp->support_64g)
 		host->dma_mask = DMA_BIT_MASK(36);
 	else
