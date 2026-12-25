@@ -16,6 +16,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/soc/mediatek/infracfg.h>
 
+#include "mt6771-pm-domains.h"
 #include "mt6795-pm-domains.h"
 #include "mt8167-pm-domains.h"
 #include "mt8173-pm-domains.h"
@@ -633,6 +634,10 @@ static const struct of_device_id scpsys_of_match[] = {
 	{
 		.compatible = "mediatek,mt8183-power-controller",
 		.data = &mt8183_scpsys_data,
+	},
+	{
+		.compatible = "mediatek,mt6771-power-controller",
+		.data = &mt6771_scpsys_data,
 	},
 	{
 		.compatible = "mediatek,mt8186-power-controller",
