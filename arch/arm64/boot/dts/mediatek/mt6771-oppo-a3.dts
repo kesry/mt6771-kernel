@@ -29,7 +29,7 @@
 	model = "OPPO A3 (PADT00)";
 	compatible = "oppo,a3", "mediatek,mt6771";
 
-	chosen {
+	chosen: chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -89,5 +89,235 @@
 			pmsg-size = <0x20000>;
 			ftrace-size = <0x0>;
 		};
+	};
+
+	/*
+	 * DTBO overlay stub nodes.
+	 *
+	 * LK applies the vendor's odmdtbo overlay (entry 2 of 13) on top of this
+	 * DTB before starting the kernel. That overlay resolves its targets by
+	 * SYMBOL NAME through /__symbols__ (see its /__fixups__ node), so every
+	 * symbol it references must exist here or the overlay fails and LK
+	 * refuses to boot at all ("boot image dtb_overlay fail").
+	 *
+	 * These are deliberately inert: nothing in mainline matches
+	 * "oppo,a3-dtbo-stub" and they are disabled, so the overlay's content
+	 * lands on nodes the kernel ignores. They exist purely to make the
+	 * overlay applicable.
+	 *
+	 * Generated from dtbo entry 2 __fixups__ -- regenerate if the overlay
+	 * ever changes.
+	 */
+	accdet: stub-accdet {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	apuart0: stub-apuart0 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	audgpio: stub-audgpio {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	auxadc: stub-auxadc {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	consys: stub-consys {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	dsi_te: stub-dsi_te {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	goodix_fp: stub-goodix_fp {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	gpio: stub-gpio {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	gpio_usage_mapping: stub-gpio_usage_mapping {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	gyro: stub-gyro {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c0: stub-i2c0 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c1: stub-i2c1 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c10: stub-i2c10 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c11: stub-i2c11 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c2: stub-i2c2 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c3: stub-i2c3 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c4: stub-i2c4 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c5: stub-i2c5 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c6: stub-i2c6 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c7: stub-i2c7 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c8: stub-i2c8 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	i2c9: stub-i2c9 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	irtx_pwm: stub-irtx_pwm {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	kd_camera_hw1: stub-kd_camera_hw1 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	keypad: stub-keypad {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	main_pmic: stub-main_pmic {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	md1_sim1_hot_plug_eint: stub-md1_sim1_hot_plug_eint {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	md1_sim2_hot_plug_eint: stub-md1_sim2_hot_plug_eint {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mediatek_phy_tuning: stub-mediatek_phy_tuning {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	motor_drv: stub-motor_drv {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	motor_pl: stub-motor_pl {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mrdump_ext_rst: stub-mrdump_ext_rst {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	msdc1: stub-msdc1 {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	msdc1_ins: stub-msdc1_ins {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt6370_pmu: stub-mt6370_pmu {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt6370_typec: stub-mt6370_typec {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mtkfb: stub-mtkfb {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vcama1_ldo_reg: stub-mt_pmic_vcama1_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vcama2_ldo_reg: stub-mt_pmic_vcama2_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vcamd_ldo_reg: stub-mt_pmic_vcamd_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vcamio_ldo_reg: stub-mt_pmic_vcamio_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vldo28_ldo_reg: stub-mt_pmic_vldo28_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vsim1_ldo_reg: stub-mt_pmic_vsim1_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	mt_pmic_vsim2_ldo_reg: stub-mt_pmic_vsim2_ldo_reg {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	odm: stub-odm {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	otg_iddig: stub-otg_iddig {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	pio: stub-pio {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	pmic_clock_buffer_ctrl: stub-pmic_clock_buffer_ctrl {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	rt9465_slave_chr: stub-rt9465_slave_chr {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	scp: stub-scp {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	smart_pa: stub-smart_pa {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	subpmic_pmu_eint: stub-subpmic_pmu_eint {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
+	};
+	touch: stub-touch {
+		compatible = "oppo,a3-dtbo-stub";
+		status = "disabled";
 	};
 };
