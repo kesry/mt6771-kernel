@@ -208,6 +208,8 @@
 #define SDC_STS_SWR_COMPL       BIT(31)	/* RW */
 
 /* SDC_ADV_CFG0 mask */
+#define SDC_ADV_CFG0_ENDBIT_CHECK	BIT(14)	/* RW */
+#define SDC_ADV_CFG0_INDEX_CHECK	BIT(15)	/* RW */
 #define SDC_DAT1_IRQ_TRIGGER	BIT(19)	/* RW */
 #define SDC_RX_ENHANCE_EN	BIT(20)	/* RW */
 #define SDC_NEW_TX_EN		BIT(31)	/* RW */
@@ -1045,6 +1047,19 @@ static int msdc_ungate_clock(struct msdc_host *host)
 static inline bool msdc_has_emmc_top(struct msdc_host *host)
 {
 	return host->top_base && host->top_base_is_emmc;
+}
+
+/*
+ * A3: the microSD controller (MSDC1) is the one MT6771 instance whose second
+ * register window is the vendor's separate "msdc1_top" block rather than the
+ * eMMC top block. top_base_is_emmc (set once in probe) is false exactly for
+ * that window - and true for MSDC0 and for every other SoC - so this identifies
+ * the SD host without inventing a per-controller id field that struct msdc_host
+ * does not carry. The vendor driver keys the same decision on host->id == 1.
+ */
+static inline bool msdc_is_sd_host(struct msdc_host *host)
+{
+	return host->top_base && !host->top_base_is_emmc;
 }
 
 static void msdc_new_tx_setting(struct msdc_host *host)
@@ -2129,6 +2144,18 @@ static void msdc_init_hw(struct msdc_host *host)
 	writel(0, host->base + MSDC_INTEN);
 	val = readl(host->base + MSDC_INT);
 	writel(val, host->base + MSDC_INT);
+
+	/*
+	 * A3: MSDC1 (microSD) needs SDC_ADV_CFG0's INDEX_CHECK/ENDBIT_CHECK
+	 * cleared. The vendor driver does this in msdc_init_hw() for host->id == 1
+	 * via msdc_set_check_endbit(host, 0) (ComboA/sd.c). With both checks left
+	 * at their reset value every command that waits for a response fails with
+	 * MSDC_INT_RSPCRCERR (surfaced as REQ_CMD_EIO) and the SD card never
+	 * enumerates. MSDC0 keeps both checks, as the vendor does.
+	 */
+	if (msdc_is_sd_host(host))
+		sdr_clr_bits(host->base + SDC_ADV_CFG0,
+			     SDC_ADV_CFG0_INDEX_CHECK | SDC_ADV_CFG0_ENDBIT_CHECK);
 
 	/* Configure card detection */
 	if (host->internal_cd) {
