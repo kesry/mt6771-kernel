@@ -86,5 +86,7 @@ ifeq ($(CONFIG_DEBUG_EFI),y)
 AFLAGS_head.o += -DVMLINUX_PATH="\"$(abspath vmlinux)\""
 endif
 
+obj-$(CONFIG_A3_GPU_PWR) += a3-gpu-power.o
+
 # for cleaning
 subdir- += vdso vdso32

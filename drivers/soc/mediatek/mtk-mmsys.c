@@ -74,6 +74,20 @@ static const struct mtk_mmsys_driver_data mt8183_mmsys_driver_data = {
 	.sw0_rst_offset = MT8183_MMSYS_SW0_RST_B,
 	.num_resets = 32,
 };
+/*
+ * MT6771 (Helio P60) shares the MT8183 MMSYS layout: same block addresses and
+ * the same DDP pipeline, only the clock driver name differs.
+ */
+static const struct mtk_mmsys_driver_data mt6765_mmsys_driver_data = {
+	.clk_driver = "clk-mt6765-mm",
+	/*
+	 * Deliberately no routing table and no reset controller: the MT8183
+	 * offsets are not guaranteed to match MT6771, and writing routing /
+	 * reset registers at the wrong offset hangs the display bus (RCU stall
+	 * right after the first modeset attempt).  Start with clocks only.
+	 */
+};
+
 
 static const struct mtk_mmsys_driver_data mt8186_mmsys_driver_data = {
 	.clk_driver = "clk-mt8186-mm",
@@ -464,6 +478,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
 	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8173-mmsys", .data = &mt8173_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8183-mmsys", .data = &mt8183_mmsys_driver_data },
+	{ .compatible = "mediatek,mt6765-mmsys", .data = &mt6765_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8186-mmsys", .data = &mt8186_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8188-vdosys0", .data = &mt8188_vdosys0_driver_data },
 	{ .compatible = "mediatek,mt8188-vdosys1", .data = &mt8188_vdosys1_driver_data },

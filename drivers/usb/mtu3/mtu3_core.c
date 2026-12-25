@@ -659,8 +659,13 @@ static void mtu3_regs_init(struct mtu3 *mtu)
 
 	/* U2/U3 detected by HW */
 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
-	/* vbus detected by HW */
-	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	/* vbus detected by HW; on A3/MT6771 that path goes through the PMIC
+	 * charger detector which mainline does not drive, so force VBUS valid
+	 * during bring-up instead (guarded by a temporary config). */
+	if (IS_ENABLED(CONFIG_A3_MTU3_IGNORE_CLKCHECK))
+		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	else
+		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
 	/* use new QMU format when HW version >= 0x1003 */
 	if (mtu->gen2cp)
 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
@@ -873,6 +878,11 @@ static int mtu3_hw_init(struct mtu3 *mtu)
 	mtu3_device_reset(mtu);
 
 	ret = mtu3_device_enable(mtu);
+	if (IS_ENABLED(CONFIG_A3_MTU3_IGNORE_CLKCHECK))
+		dev_info(mtu->dev, "A3: IPPC U2_CTRL(0)=%#x PW_STS1=%#x PW_STS2=%#x\n",
+			mtu3_readl(mtu->ippc_base, SSUSB_U2_CTRL(0)),
+			mtu3_readl(mtu->ippc_base, U3D_SSUSB_IP_PW_STS1),
+			mtu3_readl(mtu->ippc_base, U3D_SSUSB_IP_PW_STS2));
 	if (ret) {
 		dev_err(mtu->dev, "device enable failed %d\n", ret);
 		return ret;

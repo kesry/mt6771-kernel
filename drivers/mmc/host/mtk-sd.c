@@ -694,6 +694,15 @@ static const struct mtk_mmc_compatible mt8196_compat = {
 static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
+	/* MT6771 is close enough to MT6779 for a first bring-up attempt;
+	 * verify on hardware before relying on it. */
+	{ .compatible = "mediatek,mt6771-mmc", .data = &mt6779_compat},
+	/* A3_MSDC_COMPAT: the stock OPPO A3 DTB (kept byte-exact for LK) uses the
+	 * vendor string "mediatek,msdc" on msdc@11230000 / msdc@11240000. Without
+	 * this entry the MMC controller never probes and the kernel stalls on
+	 * "Waiting for root device" (MT6771 uses the mt6779 IP).
+	 */
+	{ .compatible = "mediatek,msdc", .data = &mt6779_compat },
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
@@ -1658,10 +1667,12 @@ static int msdc_ops_switch_volt(struct mmc_host *mmc, struct mmc_ios *ios)
 		}
 
 		/* Apply different pinctrl settings for different signal voltage */
-		if (ios->signal_voltage == MMC_SIGNAL_VOLTAGE_180)
-			pinctrl_select_state(host->pinctrl, host->pins_uhs);
-		else
-			pinctrl_select_state(host->pinctrl, host->pins_default);
+		if (host->pinctrl) {
+			if (ios->signal_voltage == MMC_SIGNAL_VOLTAGE_180)
+				pinctrl_select_state(host->pinctrl, host->pins_uhs);
+			else
+				pinctrl_select_state(host->pinctrl, host->pins_default);
+		}
 	}
 	return 0;
 }
@@ -3017,20 +3028,40 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		return host->irq;
 
 	host->pinctrl = devm_pinctrl_get(&pdev->dev);
-	if (IS_ERR(host->pinctrl))
-		return dev_err_probe(&pdev->dev, PTR_ERR(host->pinctrl),
-				     "Cannot find pinctrl");
+	if (IS_ERR(host->pinctrl)) {
+		if (!IS_ENABLED(CONFIG_A3_MMC_NO_PINCTRL))
+			return dev_err_probe(&pdev->dev, PTR_ERR(host->pinctrl),
+					     "Cannot find pinctrl");
+		/*
+		 * A3/MT6771 bring-up: mainline has no pinctrl driver for this
+		 * SoC. LK already muxed the eMMC pins before handover, so run
+		 * without pinctrl instead of failing probe.
+		 */
+		dev_warn(&pdev->dev,
+			 "A3: no pinctrl, keeping LK pin mux\n");
+		host->pinctrl = NULL;
+		host->pins_default = NULL;
+		host->pins_uhs = NULL;
+	} else {
+		host->pins_default = pinctrl_lookup_state(host->pinctrl, "default");
+		if (IS_ERR(host->pins_default)) {
+			if (!IS_ENABLED(CONFIG_A3_MMC_NO_PINCTRL)) {
+				dev_err(&pdev->dev, "Cannot find pinctrl default!\n");
+				return PTR_ERR(host->pins_default);
+			}
+			dev_warn(&pdev->dev, "A3: no pinctrl default state\n");
+			host->pins_default = NULL;
+		}
 
-	host->pins_default = pinctrl_lookup_state(host->pinctrl, "default");
-	if (IS_ERR(host->pins_default)) {
-		dev_err(&pdev->dev, "Cannot find pinctrl default!\n");
-		return PTR_ERR(host->pins_default);
-	}
-
-	host->pins_uhs = pinctrl_lookup_state(host->pinctrl, "state_uhs");
-	if (IS_ERR(host->pins_uhs)) {
-		dev_err(&pdev->dev, "Cannot find pinctrl uhs!\n");
-		return PTR_ERR(host->pins_uhs);
+		host->pins_uhs = pinctrl_lookup_state(host->pinctrl, "state_uhs");
+		if (IS_ERR(host->pins_uhs)) {
+			if (!IS_ENABLED(CONFIG_A3_MMC_NO_PINCTRL)) {
+				dev_err(&pdev->dev, "Cannot find pinctrl uhs!\n");
+				return PTR_ERR(host->pins_uhs);
+			}
+			dev_warn(&pdev->dev, "A3: no pinctrl uhs state\n");
+			host->pins_uhs = NULL;
+		}
 	}
 
 	/* Support for SDIO eint irq ? */

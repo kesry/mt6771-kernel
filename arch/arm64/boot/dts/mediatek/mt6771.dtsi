@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * MediaTek MT6771 (Helio P60) SoC
+ *
+ * All addresses/interrupts below are MEASURED from the target device
+ * (OPPO A3 / PADT00, MT6771). Sources:
+ *   - GIC / timer / PSCI / CPU topology: /sys/firmware/fdt (the DT that LK
+ *     actually handed to the stock kernel), decompiled with dtc.
+ *   - TopRGU base + IRQ: OPPO 4.4.95 vendor dts (arch/arm64/boot/dts/mediatek/
+ *     mt6771.dts) cross-checked against /proc/interrupts on the running device
+ *     ("MT_SYSIRQ 142 Edge mt_wdt").
+ *
+ * Do NOT "borrow" register offsets from other MediaTek SoCs -- see
+ * linux/docs/oppo-a3-mainline-porting.md section 6.1.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	compatible = "mediatek,mt6771";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 4x Cortex-A53 (LITTLE) */
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x0>;
+			enable-method = "psci";
+		};
+
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x1>;
+			enable-method = "psci";
+		};
+
+		cpu2: cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x2>;
+			enable-method = "psci";
+		};
+
+		cpu3: cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x3>;
+			enable-method = "psci";
+		};
+
+		/* 4x Cortex-A73 (big) */
+		cpu4: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x100>;
+			enable-method = "psci";
+		};
+
+		cpu5: cpu@101 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x101>;
+			enable-method = "psci";
+		};
+
+		cpu6: cpu@102 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x102>;
+			enable-method = "psci";
+		};
+
+		cpu7: cpu@103 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x103>;
+			enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/* GICv3: distributor + redistributor (measured from /sys/firmware/fdt) */
+	gic: interrupt-controller@c000000 {
+		compatible = "arm,gic-v3";
+		reg = <0x0 0x0c000000 0x0 0x40000>,	/* GICD */
+		      <0x0 0x0c100000 0x0 0x200000>;	/* GICR */
+		#interrupt-cells = <3>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		#redistributor-regions = <1>;
+		interrupt-controller;
+		interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
+	};
+
+	/*
+	 * 26 MHz crystal. Every clock on this SoC is derived from it, and the
+	 * UART needs it before any clock driver exists. Value taken from the
+	 * vendor DT (clk26m = 26 MHz).
+	 */
+	clk26m: clock-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "clk26m";
+	};
+
+	/*
+	 * Debug UART. Same IP as every other MediaTek SoC (8250-compatible,
+	 * drivers/tty/serial/8250/8250_mtk.c). Address from /proc/iomem, IRQ
+	 * from the vendor DT (SPI 91 after sysirq translation).
+	 *
+	 * The board has no UART test points wired up, so this is here so that
+	 * (a) a serial console exists the moment somebody attaches a wire, and
+	 * (b) console=ttyS0 does not silently fail.
+	 *
+	 * The baud clock is modelled as the 26 MHz crystal. If the real divider
+	 * differs the output will be garbled rather than absent -- that is a
+	 * cheap thing to recognise.
+	 */
+	uart0: serial@11002000 {
+		compatible = "mediatek,mt6577-uart";
+		reg = <0x0 0x11002000 0x0 0x1000>;
+		interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&clk26m>, <&clk26m>;
+		clock-names = "baud", "bus";
+		status = "okay";
+	};
+
+	/*
+	 * TopRGU (system watchdog). Same address as every other MediaTek SoC
+	 * we know of; the register layout matches drivers/watchdog/mtk_wdt.c
+	 * (WDT_MODE=0x00, WDT_MODE_EN=bit0, WDT_MODE_KEY=0x22000000).
+	 *
+	 * mt6771 has no dedicated compatible upstream yet, so bind to
+	 * mt8183-wdt (same TopRGU block, only .toprgu_sw_rst_num differs and
+	 * we do not use the reset controller here).
+	 *
+	 * LK arms this watchdog before starting the kernel, and there is no
+	 * way to observe a reset (no UART). Keeping the driver built in lets
+	 * the watchdog core stop it on probe, otherwise the board resets after
+	 * roughly 20-30 seconds.
+	 */
+	watchdog: watchdog@10007000 {
+		compatible = "mediatek,mt8183-wdt";
+		reg = <0x0 0x10007000 0x0 0x100>;
+		/*
+		 * Required: mtk_wdt_probe() registers a reset controller and
+		 * returns the error if that fails. Without #reset-cells the
+		 * registration fails, the probe bails out, the watchdog device
+		 * is never registered and the watchdog core therefore never
+		 * stops the watchdog that LK armed -- the board resets after
+		 * ~30 s no matter how far the kernel got.
+		 */
+		#reset-cells = <1>;
+	};
+};

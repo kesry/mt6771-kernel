@@ -872,6 +872,7 @@ void start_kernel(void)
 	char *command_line;
 	char *after_dashes;
 
+
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
@@ -1006,6 +1007,7 @@ void start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -1464,6 +1466,7 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	do_sysctl_args();
+
 
 	if (ramdisk_execute_command) {
 		ret = run_init_process(ramdisk_execute_command);

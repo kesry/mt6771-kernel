@@ -320,3 +320,13 @@ config PINCTRL_MT6397
 	select PINCTRL_MTK
 
 endmenu
+
+config PINCTRL_A3_MT6771
+	bool "OPPO A3 (MT6771) pin controller / GPIO"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	select GPIOLIB
+	help
+	  Minimal pin controller and GPIO driver for the MediaTek MT6771 SoC
+	  as used on the OPPO A3. Provides a gpiochip and a debugfs knob to
+	  change pin MODE fields (used to bring up buses whose muxing is
+	  normally performed by the bootloader).

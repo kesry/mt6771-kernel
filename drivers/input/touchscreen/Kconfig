@@ -1425,3 +1425,17 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  module will be called himax_hx83112b.
 
 endif
+
+config A3_TOUCH_TIMELINE
+	bool "OPPO A3 touch presence timeline probe"
+	depends on I2C
+	help
+	  Samples i2c0 for the Novatek touch address from early boot and logs
+	  whether it ever answers, so the point where it disappears is visible.
+
+config A3_NT36672
+	tristate "OPPO A3 NT36672A touch bring-up"
+	depends on I2C
+	help
+	  Minimal Novatek NT36672A (TDDI) probe: drives the reset line and polls
+	  both the bootloader and firmware i2c addresses from probe.

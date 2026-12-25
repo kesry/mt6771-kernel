@@ -227,6 +227,7 @@ struct bq24190_dev_info {
 	struct power_supply		*charger;
 	struct power_supply		*battery;
 	struct delayed_work		input_current_limit_work;
+	struct delayed_work		a3_poll_work;
 	char				model_name[I2C_NAME_SIZE];
 	bool				initialized;
 	bool				irq_event;
@@ -1295,11 +1296,22 @@ static int bq24190_charger_get_iinlimit(struct bq24190_dev_info *bdi,
 static int bq24190_charger_set_iinlimit(struct bq24190_dev_info *bdi,
 		const union power_supply_propval *val)
 {
-	return bq24190_set_field_val(bdi, BQ24190_REG_ISC,
+	int ret;
+
+	ret = bq24190_set_field_val(bdi, BQ24190_REG_ISC,
 			BQ24190_REG_ISC_IINLIM_MASK,
 			BQ24190_REG_ISC_IINLIM_SHIFT,
 			bq24190_isc_iinlim_values,
 			ARRAY_SIZE(bq24190_isc_iinlim_values), val->intval);
+	if (ret < 0)
+		return ret;
+
+	/*
+	 * A3: the board ties ILIM to a fixed resistor, so with EN_ILIM set the
+	 * programmed input limit is ignored and the input stays around 500 mA.
+	 * Clear EN_ILIM (bit 6 of REG00) to use the software limit.
+	 */
+	return bq24190_write_mask(bdi, BQ24190_REG_ISC, BIT(6), 0, 0);
 }
 
 static int bq24190_charger_get_property(struct power_supply *psy,
@@ -1434,6 +1446,10 @@ static int bq24190_charger_property_is_writeable(struct power_supply *psy,
 	}
 }
 
+static bool a3_keep_iinlim = true;
+module_param(a3_keep_iinlim, bool, 0644);
+MODULE_PARM_DESC(a3_keep_iinlim, "Do not let the USB stack override the input current limit (default: 1)");
+
 static void bq24190_input_current_limit_work(struct work_struct *work)
 {
 	struct bq24190_dev_info *bdi =
@@ -1441,6 +1457,14 @@ static void bq24190_input_current_limit_work(struct work_struct *work)
 			     input_current_limit_work.work);
 	union power_supply_propval val;
 	int ret;
+
+	/*
+	 * A3_KEEP_IINLIM: the MTU3 gadget reports CURRENT_MAX = 500 mA because the
+	 * charger looks like an SDP port, and that would pull our (much higher)
+	 * software limit back down every second.  Keep whatever userspace set.
+	 */
+	if (a3_keep_iinlim)
+		return;
 
 	ret = power_supply_get_property_from_supplier(bdi->charger,
 						      POWER_SUPPLY_PROP_CURRENT_MAX,
@@ -2059,6 +2083,15 @@ static const struct bq24190_chip_info bq24190_chip_info_tbl[] = {
 	},
 };
 
+static void a3_bq24190_poll(struct work_struct *work)
+{
+	struct bq24190_dev_info *bdi = container_of(work, struct bq24190_dev_info,
+				a3_poll_work.work);
+
+	bq24190_irq_handler_thread(0, bdi);
+	schedule_delayed_work(&bdi->a3_poll_work, msecs_to_jiffies(1000));
+}
+
 static int bq24190_probe(struct i2c_client *client)
 {
 	const struct i2c_device_id *id = i2c_client_get_device_id(client);
@@ -2094,7 +2127,7 @@ static int bq24190_probe(struct i2c_client *client)
 
 	if (client->irq <= 0) {
 		dev_err(dev, "Can't get irq info\n");
-		return -EINVAL;
+    	/* A3: no irq -> polling below */
 	}
 
 	bdi->edev = devm_extcon_dev_allocate(dev, bq24190_usb_extcon_cable);
@@ -2162,20 +2195,26 @@ static int bq24190_probe(struct i2c_client *client)
 
 	bdi->initialized = true;
 
-	ret = devm_request_threaded_irq(dev, client->irq, NULL,
+	if (client->irq > 0) {
+		ret = devm_request_threaded_irq(dev, client->irq, NULL,
 			bq24190_irq_handler_thread,
 			IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
 			"bq24190-charger", bdi);
-	if (ret < 0) {
-		dev_err(dev, "Can't set up irq handler\n");
-		goto out_charger;
+		if (ret < 0) {
+			dev_err(dev, "Can't set up irq handler\n");
+			goto out_charger;
+		}
+	} else {
+		/* No IRQ on this board: poll the charger state instead. */
+		INIT_DELAYED_WORK(&bdi->a3_poll_work, a3_bq24190_poll);
+		schedule_delayed_work(&bdi->a3_poll_work, msecs_to_jiffies(500));
 	}
 
 	ret = bq24190_register_vbus_regulator(bdi);
 	if (ret < 0)
 		goto out_charger;
 
-	enable_irq_wake(client->irq);
+	if (client->irq > 0) enable_irq_wake(client->irq);
 
 	pm_runtime_put_autosuspend(dev);
 

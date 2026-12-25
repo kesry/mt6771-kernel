@@ -32,15 +32,20 @@ int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
 	ret = readl_poll_timeout(ibase + U3D_SSUSB_IP_PW_STS1, value,
 			(check_val == (value & check_val)), 100, 20000);
 	if (ret) {
-		dev_err(ssusb->dev, "clks of sts1 are not stable!\n");
-		return ret;
+		dev_err(ssusb->dev, "clks of sts1 are not stable! (sts1=%#x want %#x)\n",
+			value, check_val);
+		if (!IS_ENABLED(CONFIG_A3_MTU3_IGNORE_CLKCHECK))
+			return ret;
+		dev_warn(ssusb->dev, "A3: continuing despite unstable sts1\n");
 	}
 
 	ret = readl_poll_timeout(ibase + U3D_SSUSB_IP_PW_STS2, value,
 			(value & SSUSB_U2_MAC_SYS_RST_B_STS), 100, 10000);
 	if (ret) {
-		dev_err(ssusb->dev, "mac2 clock is not stable\n");
-		return ret;
+		dev_err(ssusb->dev, "mac2 clock is not stable (sts2=%#x)\n", value);
+		if (!IS_ENABLED(CONFIG_A3_MTU3_IGNORE_CLKCHECK))
+			return ret;
+		dev_warn(ssusb->dev, "A3: continuing despite unstable sts2\n");
 	}
 
 	return 0;
@@ -324,6 +329,15 @@ out:
 	return 0;
 }
 
+/*
+ * A3: do not initialise the host side during probe.  Powering on the host
+ * IP hangs this board, which would also kill the gadget (and with it the
+ * USB network).  Initialise it when the role switch asks for host instead.
+ */
+static bool a3_lazy_host = true;
+module_param(a3_lazy_host, bool, 0644);
+MODULE_PARM_DESC(a3_lazy_host, "Initialise the host side only on role switch (default: 1)");
+
 static int mtu3_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
@@ -382,10 +396,17 @@ static int mtu3_probe(struct platform_device *pdev)
 	ssusb_ip_sw_reset(ssusb);
 	ssusb_u3_drd_check(ssusb);
 
-	if (IS_ENABLED(CONFIG_USB_MTU3_HOST))
-		ssusb->dr_mode = USB_DR_MODE_HOST;
-	else if (IS_ENABLED(CONFIG_USB_MTU3_GADGET))
-		ssusb->dr_mode = USB_DR_MODE_PERIPHERAL;
+	/*
+	 * A3: only force the compiled-in role for single-role builds. Without
+	 * this guard a DUAL_ROLE build (which selects USB_MTU3_HOST) always ran
+	 * in host mode and ignored the DT's dr_mode.
+	 */
+	if (!IS_ENABLED(CONFIG_USB_MTU3_DUAL_ROLE)) {
+		if (IS_ENABLED(CONFIG_USB_MTU3_HOST))
+			ssusb->dr_mode = USB_DR_MODE_HOST;
+		else if (IS_ENABLED(CONFIG_USB_MTU3_GADGET))
+			ssusb->dr_mode = USB_DR_MODE_PERIPHERAL;
+	}
 
 	/* default as host */
 	ssusb->is_host = !(ssusb->dr_mode == USB_DR_MODE_PERIPHERAL);
@@ -412,10 +433,14 @@ static int mtu3_probe(struct platform_device *pdev)
 			goto comm_exit;
 		}
 
-		ret = ssusb_host_init(ssusb, node);
-		if (ret) {
-			dev_err(dev, "failed to initialize host\n");
-			goto gadget_exit;
+		/* A3: host side is initialised on demand (a3_lazy_host) */
+		if (!a3_lazy_host) {
+			ret = ssusb_host_init(ssusb, node);
+			if (ret) {
+				dev_err(dev, "failed to initialize host\n");
+				goto gadget_exit;
+			}
+			ssusb->host_inited = true;
 		}
 
 		ret = ssusb_otg_switch_init(ssusb);

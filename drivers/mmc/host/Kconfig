@@ -1028,6 +1028,19 @@ config MMC_BCM2835
 
 	  If unsure, say N.
 
+config A3_MMC_NO_PINCTRL
+	bool "Allow mtk-sd to probe without pinctrl (OPPO A3 bring-up)"
+	depends on MMC_MTK
+	help
+	  TEMPORARY bring-up aid for the OPPO A3 (MT6771).
+
+	  mtk-sd requires a pinctrl provider plus "default" and "state_uhs"
+	  states and fails probe with -ENODEV otherwise. Mainline has no MT6771
+	  pinctrl driver, but the eMMC pins are already muxed by LK before
+	  handover, so probe can safely continue with the pins left as they are.
+
+	  Say N for anything but bring-up.
+
 config MMC_MTK
 	tristate "MediaTek SD/MMC Card Interface support"
 	depends on HAS_DMA

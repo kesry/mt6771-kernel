@@ -1098,3 +1098,9 @@ config FUEL_GAUGE_MM8013
 	  capacity, etc.
 
 endif # POWER_SUPPLY
+
+config A3_BATTERY
+	bool "OPPO A3 MT6357 battery driver"
+	depends on REGMAP
+	help
+	  Minimal battery/charger reporting for the OPPO A3 (MT6771 + MT6357).
