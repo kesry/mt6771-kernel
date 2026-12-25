@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * OPPO A3 (2018) - PADM00 / PADT00 / CPH1837
+ * MediaTek MT6771 (Helio P60)
+ *
+ * Measured facts used here (see linux/docs/mt6771-facts.md):
+ *   RAM            : 4 GiB at 0x40000000  (/proc/iomem: System RAM ends at
+ *                    0x13fffefff; MemTotal 3,744,292 kB)
+ *   Framebuffer    : 0x7d170000, 16 MiB  (chosen/atag,videolfb in the DT that
+ *                    LK handed to the stock kernel)
+ *   Panel          : oppo17331_dpt_jdi_nt36672_1080p_dsi_vdo, 1080x2280,
+ *                    DSI video mode, 60.13 fps (/proc/cmdline lcm= parameter)
+ *   ramoops        : 0x54410000, ~896 KiB  (persistent_ram regions in
+ *                    /proc/iomem -- the vendor kernel's ram_console/pstore)
+ *
+ * Deliberate omissions for this first (M1a) boot test:
+ *   - no modem/CCIF/MD reserved-memory: we do not do cellular (user decision
+ *     K2), the RAM is handed back to the kernel.
+ *   - no clock / pinctrl / power-domain / display-engine nodes: without a
+ *     clock driver nothing gets gated, which is exactly what we want while
+ *     the panel is still driven by whatever LK set up.
+ */
+
+/dts-v1/;
+
+#include "mt6771.dtsi"
+
+/ {
+	model = "OPPO A3 (PADT00)";
+	compatible = "oppo,a3", "mediatek,mt6771";
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "framebuffer0";
+
+		/*
+		 * console=tty0 -> fbcon on the LK splash buffer.
+		 * clk_ignore_unused / pd_ignore_unused: see porting doc 5.3 pitfall 1
+		 * (a clock/power driver that probes later must not gate the DSI
+		 * clocks LK left running, or the panel goes black).
+		 * ignore_loglevel so the first lines are not swallowed.
+		 */
+		bootargs = "console=tty0 clk_ignore_unused pd_ignore_unused loglevel=8 ignore_loglevel";
+
+		framebuffer0: framebuffer@7d170000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x7d170000 0x0 0x1000000>;
+			width = <1080>;
+			height = <2280>;
+			stride = <4320>;	/* 1080 * 4 bytes */
+			/*
+			 * 32bpp is the usual MTK LK format, but it has NOT been
+			 * verified on this board yet. If the screen shows garbage
+			 * colours (rather than nothing), try "r5g6b5".
+			 */
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x1 0x0>;	/* 4 GiB */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Keep the kernel's allocator away from LK's splash buffer. */
+		framebuffer_reserved: framebuffer@7d170000 {
+			reg = <0x0 0x7d170000 0x0 0x1000000>;
+			no-map;
+		};
+
+		/*
+		 * pstore/ramoops on the region the vendor kernel already uses
+		 * for ram_console. Survives a reboot (not a power loss), which
+		 * is the only way to read a panic on a board with no UART.
+		 */
+		ramoops: ramoops@54410000 {
+			compatible = "ramoops";
+			reg = <0x0 0x54410000 0x0 0x000e0000>;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x20000>;
+			ftrace-size = <0x0>;
+		};
+	};
+};

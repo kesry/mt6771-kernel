@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/*
+ * MediaTek MT6771 (Helio P60) SoC
+ *
+ * All addresses/interrupts below are MEASURED from the target device
+ * (OPPO A3 / PADT00, MT6771). Sources:
+ *   - GIC / timer / PSCI / CPU topology: /sys/firmware/fdt (the DT that LK
+ *     actually handed to the stock kernel), decompiled with dtc.
+ *   - TopRGU base + IRQ: OPPO 4.4.95 vendor dts (arch/arm64/boot/dts/mediatek/
+ *     mt6771.dts) cross-checked against /proc/interrupts on the running device
+ *     ("MT_SYSIRQ 142 Edge mt_wdt").
+ *
+ * Do NOT "borrow" register offsets from other MediaTek SoCs -- see
+ * linux/docs/oppo-a3-mainline-porting.md section 6.1.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	compatible = "mediatek,mt6771";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 4x Cortex-A53 (LITTLE) */
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x0>;
+			enable-method = "psci";
+		};
+
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x1>;
+			enable-method = "psci";
+		};
+
+		cpu2: cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x2>;
+			enable-method = "psci";
+		};
+
+		cpu3: cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x3>;
+			enable-method = "psci";
+		};
+
+		/* 4x Cortex-A73 (big) */
+		cpu4: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x100>;
+			enable-method = "psci";
+		};
+
+		cpu5: cpu@101 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x101>;
+			enable-method = "psci";
+		};
+
+		cpu6: cpu@102 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x102>;
+			enable-method = "psci";
+		};
+
+		cpu7: cpu@103 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a73";
+			reg = <0x103>;
+			enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	/* GICv3: distributor + redistributor (measured from /sys/firmware/fdt) */
+	gic: interrupt-controller@c000000 {
+		compatible = "arm,gic-v3";
+		reg = <0x0 0x0c000000 0x0 0x40000>,	/* GICD */
+		      <0x0 0x0c100000 0x0 0x200000>;	/* GICR */
+		#interrupt-cells = <3>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		#redistributor-regions = <1>;
+		interrupt-controller;
+		interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
+	};
+
+	/*
+	 * TopRGU (system watchdog). Same address as every other MediaTek SoC
+	 * we know of; the register layout matches drivers/watchdog/mtk_wdt.c
+	 * (WDT_MODE=0x00, WDT_MODE_EN=bit0, WDT_MODE_KEY=0x22000000).
+	 *
+	 * mt6771 has no dedicated compatible upstream yet, so bind to
+	 * mt8183-wdt (same TopRGU block, only .toprgu_sw_rst_num differs and
+	 * we do not use the reset controller here).
+	 *
+	 * LK arms this watchdog before starting the kernel, and there is no
+	 * way to observe a reset (no UART). Keeping the driver built in lets
+	 * the watchdog core stop it on probe, otherwise the board resets after
+	 * roughly 20-30 seconds.
+	 */
+	watchdog: watchdog@10007000 {
+		compatible = "mediatek,mt8183-wdt";
+		reg = <0x0 0x10007000 0x0 0x100>;
+	};
+};
