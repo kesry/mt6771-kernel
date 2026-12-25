@@ -14,12 +14,14 @@
 #include <linux/ioport.h>
 #include <linux/irq.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/regulator/consumer.h>
+#include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/interrupt.h>
@@ -550,6 +552,14 @@ struct msdc_host {
 	unsigned int a3_ds_cursor;
 	unsigned int a3_edge;
 	unsigned int a3_cmd_dly;
+	/*
+	 * A3: microSD (MSDC1) VMCH EINT gating. a3_vmch_done is set once the
+	 * MT6358 VMCH_SD_CFG register has been programmed; a3_sd_vmch_fastoff
+	 * records the vendor "sd-vmch-fastoff" DT property (the marker that the
+	 * vendor driver used to arm the same gate).
+	 */
+	bool a3_vmch_done;
+	bool a3_sd_vmch_fastoff;
 };
 
 static const struct mtk_mmc_compatible mt2701_compat = {
@@ -1060,6 +1070,174 @@ static inline bool msdc_has_emmc_top(struct msdc_host *host)
 static inline bool msdc_is_sd_host(struct msdc_host *host)
 {
 	return host->top_base && !host->top_base_is_emmc;
+}
+
+/*
+ * A3: VMCH supply gating inside the MT6358 PMIC.
+ *
+ * MT6358_LDO_VMCH_EINT_SD_CFG (offset 0x1d70) is the vendor knob that lets the
+ * PMIC hardware-gate the microSD card supply with the card-detect EINT:
+ *
+ *   bit0  PMIC_RG_LDO_VMCH_SD_EN    SD enable
+ *   bit2  PMIC_RG_LDO_VMCH_SD_POL   EINT polarity
+ *
+ * (vendor mt-plat/mt6771/include/mach/upmu_hw.h:1584 names the register,
+ * :15248-15253 define the two fields.)
+ *
+ * With SD_EN=1 VMCH only comes up while the card-detect EINT reports a card -
+ * which is exactly what the vendor driver arms on card-on for the
+ * "sd-vmch-fastoff" case, so that removal cuts the rail in hardware instead of
+ * waiting for software. This port has no MT6771 pinctrl driver, so cd-gpios had
+ * to be dropped and detection is polled (broken-cd): no EINT ever fires, the
+ * gate is never satisfied, and VMCH stays off even though the regulator is
+ * enabled - vmch reads 3.3 V in regulator_summary while the card never answers
+ * (SDC_RESP0 = 0, SDC_ADV_CFG0 response-check readback all zero). The register
+ * was measured at 0x0001 on the device (SD_EN=1, SD_POL=0), i.e. the gated
+ * state.
+ *
+ * SD_EN=0 means "no hardware gating, VMCH follows the LDO enable alone". That
+ * is not a value invented here: it is the state the vendor driver itself writes
+ * in its power-off branch, `pmic_set_register_value(PMIC_RG_LDO_VMCH_SD_EN, 0)`
+ * (msdc_cust.c, MSDC_VMCH_FASTOFF / !card_on path), before it hands the rail
+ * back to the regulator. Since 0 also leaves the rail usable while a card is
+ * present, it is the configuration a polled-detect slot needs. SD_POL is left
+ * untouched - with SD_EN=0 it selects nothing.
+ *
+ * The register sits behind pwrap, not in MMIO, so it has to be written through
+ * the PMIC regmap that mtk-pmic-wrap creates on the pwrap device
+ * (devm_regmap_init(wrp->dev, ...), 16-bit registers/values: reg_bits = 16,
+ * val_bits = 16 in pwrap_regmap_config16). That is the same regmap the device
+ * dumps under /sys/kernel/debug/regmap/1000d000.pwrap.
+ *
+ * There is no DT phandle from the msdc node to the PMIC, so reach the PMIC
+ * through the rail the node already references: vmmc-supply is the MT6358 VMCH
+ * regulator, and walking up from that node passes the vendor "mt6358regulator"
+ * container to the mt6358-pmic node, whose platform device has pwrap as parent.
+ * Taking the parent's regmap is the same lookup mt6397_probe() performs with
+ * dev_get_regmap(pdev->dev.parent, NULL) (drivers/mfd/mt6397-core.c:371).
+ */
+#define A3_MT6358_LDO_VMCH_EINT_SD_CFG	0x1d70
+#define A3_MT6358_RG_LDO_VMCH_SD_EN	BIT(0)
+#define A3_MT6358_RG_LDO_VMCH_SD_POL	BIT(2)
+#define A3_VMCH_PMIC_MAX_DEPTH		8
+
+/*
+ * -1 (default): clear SD_EN on the polled-detect microSD host - the fix
+ *  0 / 1      : force the bit to that value (on-device A/B test)
+ * -2          : do not touch the register at all (observation only)
+ */
+static int a3_vmch_sd_en = -1;
+module_param_named(a3_vmch_sd_en, a3_vmch_sd_en, int, 0644);
+MODULE_PARM_DESC(a3_vmch_sd_en,
+		 "A3 microSD VMCH EINT gating: -1 auto (clear SD_EN), 0/1 force, -2 leave untouched");
+
+static struct regmap *msdc_a3_vmch_regmap(struct device *dev)
+{
+	struct device_node *np;
+	struct regmap *map = NULL;
+	int depth = 0;
+
+	np = of_parse_phandle(dev->of_node, "vmmc-supply", 0);
+	if (!np)
+		return NULL;
+
+	while (np && depth++ < A3_VMCH_PMIC_MAX_DEPTH) {
+		struct device_node *parent = of_get_parent(np);
+		struct platform_device *pdev = of_find_device_by_node(np);
+
+		/*
+		 * The rail node itself and the regulator container above it are
+		 * plain DT nodes with no platform device of their own, so keep
+		 * walking up until a node that has one shows up.
+		 */
+		if (pdev) {
+			map = dev_get_regmap(&pdev->dev, NULL);
+			if (!map && pdev->dev.parent)
+				map = dev_get_regmap(pdev->dev.parent, NULL);
+			platform_device_put(pdev);
+		}
+		of_node_put(np);
+		np = parent;
+	}
+	if (np)
+		of_node_put(np);
+
+	return map;
+}
+
+static void msdc_a3_vmch_sd_en(struct msdc_host *host)
+{
+	struct mmc_host *mmc = mmc_from_priv(host);
+	struct regmap *map;
+	unsigned int cfg, want;
+	bool polled;
+	int ret;
+
+	if (host->a3_vmch_done || !msdc_is_sd_host(host))
+		return;
+
+	/* -2: observation-only mode, never touch the PMIC. */
+	if (a3_vmch_sd_en < -1) {
+		host->a3_vmch_done = true;
+		return;
+	}
+
+	/*
+	 * The gate is only meaningful with an EINT-driven card detect. This
+	 * port polled detection instead (broken-cd; cd-gpios was dropped in
+	 * 0005 / fdt_merge.js wireMsdc1Sd because there is no mt6771 pinctrl
+	 * driver), so clear SD_EN whenever the slot is polled. The vendor
+	 * property is accepted as an explicit request as well, and only logged
+	 * otherwise, so the two shipped trees (a3.dtb keeps the property from
+	 * the LK tree, a3-padt00.dtb does not) behave the same.
+	 */
+	polled = !!(mmc->caps & MMC_CAP_NEEDS_POLL);
+	if (a3_vmch_sd_en < 0 && !polled && !host->a3_sd_vmch_fastoff) {
+		host->a3_vmch_done = true;
+		return;
+	}
+
+	map = msdc_a3_vmch_regmap(host->dev);
+	if (!map) {
+		/*
+		 * The PMIC MFD (mt6397, module_platform_driver) may probe after
+		 * this host. Card detection re-initialises the hardware on every
+		 * power-up, so retry then rather than caching the failure.
+		 */
+		dev_warn_once(host->dev,
+			      "A3: no MT6358 regmap yet, VMCH SD_EN not programmed\n");
+		return;
+	}
+
+	ret = regmap_read(map, A3_MT6358_LDO_VMCH_EINT_SD_CFG, &cfg);
+	if (ret) {
+		dev_warn(host->dev,
+			 "A3: cannot read VMCH_SD_CFG: %d\n", ret);
+		return;
+	}
+
+	want = (a3_vmch_sd_en == 1) ? (cfg | A3_MT6358_RG_LDO_VMCH_SD_EN)
+				    : (cfg & ~A3_MT6358_RG_LDO_VMCH_SD_EN);
+	if (want != cfg) {
+		ret = regmap_write(map, A3_MT6358_LDO_VMCH_EINT_SD_CFG, want);
+		if (ret) {
+			dev_err(host->dev,
+				"A3: cannot write VMCH_SD_CFG 0x%04x: %d\n",
+				want, ret);
+			return;
+		}
+	}
+
+	dev_info(host->dev,
+		 "A3: MT6358 VMCH_SD_CFG 0x%04x: 0x%04x -> 0x%04x (SD_EN %u->%u, SD_POL %u, polled detect %u, sd-vmch-fastoff %u)\n",
+		 A3_MT6358_LDO_VMCH_EINT_SD_CFG, cfg, want,
+		 (unsigned int)!!(cfg & A3_MT6358_RG_LDO_VMCH_SD_EN),
+		 (unsigned int)!!(want & A3_MT6358_RG_LDO_VMCH_SD_EN),
+		 (unsigned int)!!(want & A3_MT6358_RG_LDO_VMCH_SD_POL),
+		 (unsigned int)polled,
+		 (unsigned int)host->a3_sd_vmch_fastoff);
+
+	host->a3_vmch_done = true;
 }
 
 static void msdc_new_tx_setting(struct msdc_host *host)
@@ -2218,6 +2396,13 @@ static void msdc_init_hw(struct msdc_host *host)
 	if (msdc_is_sd_host(host))
 		sdr_clr_bits(host->base + SDC_ADV_CFG0,
 			     SDC_ADV_CFG0_INDEX_CHECK | SDC_ADV_CFG0_ENDBIT_CHECK);
+
+	/*
+	 * A3: drop the MT6358 hardware gate on the microSD supply. SD_EN is a
+	 * static configuration bit, not a per-power-up action, so this only
+	 * does something on the first call (probe); see msdc_a3_vmch_sd_en().
+	 */
+	msdc_a3_vmch_sd_en(host);
 
 	/* Configure card detection */
 	if (host->internal_cd) {
@@ -3577,6 +3762,16 @@ static void msdc_of_property_parse(struct platform_device *pdev,
 		host->cqhci = true;
 	else
 		host->cqhci = false;
+
+	/*
+	 * A3: the vendor "sd-vmch-fastoff" marker means "use the PMIC's
+	 * EINT-gated VMCH fast-off for this slot" (vendor: of_find_property(np,
+	 * "sd-vmch-fastoff") sets MSDC_VMCH_FASTOFF). Only the LK-derived tree
+	 * carries it; the decision to touch MT6358_LDO_VMCH_EINT_SD_CFG is taken
+	 * in msdc_a3_vmch_sd_en(), which also handles the polled-detect case.
+	 */
+	host->a3_sd_vmch_fastoff = of_property_read_bool(pdev->dev.of_node,
+							 "sd-vmch-fastoff");
 }
 
 static int msdc_of_clock_parse(struct platform_device *pdev,

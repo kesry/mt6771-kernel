@@ -1046,6 +1046,7 @@ config MMC_MTK
 	depends on HAS_DMA
 	depends on COMMON_CLK
 	select REGULATOR
+	select REGMAP
 	select MMC_CQHCI
 	select MMC_HSQ
 	help
