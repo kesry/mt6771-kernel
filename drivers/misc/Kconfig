@@ -664,3 +664,5 @@ source "drivers/misc/rp1/Kconfig"
 endmenu
 
 source "drivers/misc/mediatek-connectivity/Kconfig"
+
+source "drivers/misc/mediatek-a3codec/Kconfig"

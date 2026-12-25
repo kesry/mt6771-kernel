@@ -77,3 +77,5 @@ obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 
 obj-y += mediatek-connectivity/
+
+obj-$(CONFIG_MTK_A3_HWCODEC_VENDOR) += mediatek-a3codec/
