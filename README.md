@@ -21,9 +21,10 @@
 
 ## 凭据
 
-本仓库的 GitHub 凭据保存在本目录的 `security/`（`github_token` 与 `git-credentials`，权限 600）。
-`security/` 已写进 `.gitignore`，**禁止提交、禁止写进远程 URL、脚本参数或 commit message**。
-`git config --local credential.helper` 指向 `security/git-credentials`，只对本仓库生效。
+GitHub 凭据统一保存在工作区级 `security/`（`/workspace/oppoa3/security/`，三仓共用，权限 600），
+本仓库不保存凭据副本。`git config --local credential.helper` 指向
+`/workspace/oppoa3/security/git-credentials`，只对本仓库生效。
+凭据**禁止提交、禁止写进远程 URL、脚本参数或 commit message**。
 
 ## 约定
 
