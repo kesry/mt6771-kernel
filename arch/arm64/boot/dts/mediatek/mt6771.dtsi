@@ -165,5 +165,14 @@
 	watchdog: watchdog@10007000 {
 		compatible = "mediatek,mt8183-wdt";
 		reg = <0x0 0x10007000 0x0 0x100>;
+		/*
+		 * Required: mtk_wdt_probe() registers a reset controller and
+		 * returns the error if that fails. Without #reset-cells the
+		 * registration fails, the probe bails out, the watchdog device
+		 * is never registered and the watchdog core therefore never
+		 * stops the watchdog that LK armed -- the board resets after
+		 * ~30 s no matter how far the kernel got.
+		 */
+		#reset-cells = <1>;
 	};
 };
