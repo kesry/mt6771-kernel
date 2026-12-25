@@ -5,9 +5,8 @@
 [mt6771-ci](https://github.com/kesry/mt6771-ci)，UEFI 引导在
 [edk2](https://github.com/kesry/edk2)。
 
-> 当前状态（2026-12-25）：`padt00-v6.18.58` 分支已创建并推送，包含完整 Linux 6.18.58 内核树：
-> 纯上游 6.18.58 基线 + 旧项目 `kernel/6.18/` 的板级补丁 + connectivity / ccci / vpu 随附代码 +
-> `a3_defconfig`。`main` 只放本说明与仓库约定。项目整体规划见工作区根目录的 `README.md`。
+> 当前状态（2026-12-25）：已有两条完整内核树分支：`padt00-v6.18.58`（当前 CI 默认构建）与
+> `padt00-v6.12.115`（旧 6.12 参考内核）。`main` 只放本说明与仓库约定。
 
 ## 分支约定
 
@@ -17,7 +16,7 @@
   叠加在它之后；每个逻辑改动单独一条 commit，方便后续换版本时对比和整理。
 - `main` 只放仓库说明与约定，不放内核源码；内核源码在各 `padt00-v<版本>` 分支。
 - 里程碑可在分支上打 tag，例如 `padt00-v6.18.58-bringup1`。
-- 已迁入版本：`padt00-v6.18.58`（Linux 6.18.58）。旧项目的 `kernel/6.12.115/` 尚未迁入。
+- 已有版本：`padt00-v6.18.58`（Linux 6.18.58，默认）、`padt00-v6.12.115`（Linux 6.12.115 参考线）。
 - 适配内容参考旧项目：设备树（MT6771 / OPPO A3）、eMMC、PMIC MT6358、显示 / 触控、
   USB、Wi-Fi / BT（MT6631 / CONSYS / WMT）、VPU 等。
 
@@ -33,6 +32,18 @@
 | 配置 | 旧项目 `kernel/6.18/config.fragment` + 构建脚本选项合并进 `arch/arm64/configs/a3_defconfig` |
 
 旧项目的 `kernel/6.18/pinctrl/`（out-of-tree 模块）、`fnnas/kmod/`、`tools/a3-peek/` 等不属于内核树，未迁入本仓库。
+
+## `padt00-v6.12.115` 的来源
+
+| 项 | 来源 |
+| --- | --- |
+| 上游基线 | kernel.org `linux-6.12.115.tar.xz`，sha256 `0ec90fe4b20422b1b664b77e6d2dde22b40bd41e7eb2cad8ac8739a4749cb1bb` |
+| 板级补丁 | 旧项目 `edk2-mt6771/kernel/6.12.115/patches/` 的 0001–0008，逐个提交直接合入（无补丁文件） |
+| 配置 | 旧项目 `kernel/6.12.115/config.fragment` 合并进 `arch/arm64/configs/a3_defconfig`（去掉 `CMDLINE_FORCE` 与 `ZFS`，关闭 `LOCALVERSION_AUTO`） |
+
+注意：6.12 的 WiFi 厂商栈在旧项目中由 `Tools/fetch-vendor-wireless.sh` 在构建时导入，不属于板级补丁；
+因此 `padt00-v6.12.115` 内核树本身不含厂商 WiFi 源码，相关 `config.fragment` 选项在 Kconfig 中未定义时会被自动忽略。
+这条分支尚未在 CI 默认构建（默认仍是 `padt00-v6.18.58`）；需要时可在 `mt6771-ci` 手动 dispatch `kernel_ref=padt00-v6.12.115`。
 
 ## 约定
 
