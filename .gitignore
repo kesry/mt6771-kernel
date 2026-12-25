@@ -1,0 +1,26 @@
+# ==== 凭据：禁止提交 ====
+security/
+.github_token
+*.token
+*.pat
+.git-credentials
+
+# ==== 临时目录与构建产物 ====
+temp/
+/build/
+/out/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+*.d
+*.dtb
+*.dtbo
+*.log
+vmlinux
+System.map
+Module.symvers
+modules.order
+
+# 导入上游内核源码后，以上游自带的 .gitignore 为准并合并本文件的凭据规则。
