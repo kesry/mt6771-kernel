@@ -14,6 +14,11 @@
 #define USB2_PORT 2
 #define USB3_PORT 3
 
+/* A3: see mtu3_host.c -- the VBUS output resets this board */
+static bool a3_skip_vbus = true;
+module_param(a3_skip_vbus, bool, 0644);
+
+
 static inline struct ssusb_mtk *otg_sx_to_ssusb(struct otg_switch_mtk *otg_sx)
 {
 	return container_of(otg_sx, struct ssusb_mtk, otg_switch);
@@ -151,10 +156,16 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 
 	switch (desired_role) {
 	case USB_ROLE_HOST:
+		/* A3: bring up the host side on demand */
+		if (!ssusb->host_inited) {
+			if (!ssusb_host_init(ssusb, ssusb->dev->of_node))
+				ssusb->host_inited = true;
+		}
 		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
 		mtu3_stop(mtu);
 		switch_port_to_host(ssusb);
-		ssusb_set_vbus(otg_sx, 1);
+		if (!a3_skip_vbus)
+			ssusb_set_vbus(otg_sx, 1);
 		ssusb->is_host = true;
 		break;
 	case USB_ROLE_DEVICE:
@@ -170,6 +181,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 	}
 	pm_runtime_put(ssusb->dev);
 }
+
 
 static void ssusb_set_mode(struct otg_switch_mtk *otg_sx, enum usb_role role)
 {

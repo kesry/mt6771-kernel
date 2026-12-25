@@ -273,6 +273,17 @@ void __init fdt_scan_reserved_mem_reg_nodes(void)
 			continue;
 
 		uname = fdt_get_name(fdt, child, NULL);
+		/*
+		 * A3 (MT6771): LK injects its DRAM layout into the FDT as
+		 * "mblock-*" reserved-memory nodes at boot, including the modem
+		 * (ccci) shared memory which mainline never uses.  Do not reserve
+		 * those so the pages stay available to Linux.
+		 */
+		if (uname && !strncmp(uname, "mblock-", 7) &&
+		    (strstr(uname, "-ccci") || strstr(uname, "md_smem"))) {
+			pr_info("Reserved memory: A3 dropping LK node %s\n", uname);
+			continue;
+		}
 		if (len && len % t_len != 0) {
 			pr_err("Reserved memory: invalid reg property in '%s', skipping node.\n",
 			       uname);

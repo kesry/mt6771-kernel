@@ -132,6 +132,7 @@ struct bq25890_device {
 	struct bq25890_state state;
 
 	struct mutex lock; /* protect state data */
+	struct delayed_work a3_poll_work;	/* A3: polling fallback */
 };
 
 static DEFINE_IDR(bq25890_id);
@@ -858,6 +859,15 @@ error:
 	return IRQ_HANDLED;
 }
 
+static void a3_poll_work(struct work_struct *work)
+{
+	struct bq25890_device *bq = container_of(work, struct bq25890_device,
+						 a3_poll_work.work);
+
+	__bq25890_handle_irq(bq);
+	schedule_delayed_work(&bq->a3_poll_work, msecs_to_jiffies(1000));
+}
+
 static irqreturn_t bq25890_irq_handler_thread(int irq, void *private)
 {
 	struct bq25890_device *bq = private;
@@ -1508,8 +1518,9 @@ static int bq25890_probe(struct i2c_client *client)
 		client->irq = bq25890_irq_probe(bq);
 
 	if (client->irq < 0) {
-		dev_err(dev, "No irq resource found.\n");
-		return client->irq;
+		/* A3: no pinctrl/GPIO IRQ yet -> poll the chip instead */
+		dev_warn(dev, "No irq resource found, falling back to polling\n");
+		client->irq = 0;
 	}
 
 	/* OTG reporting */
@@ -1531,12 +1542,17 @@ static int bq25890_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "registering power supply\n");
 
-	ret = devm_request_threaded_irq(dev, client->irq, NULL,
-					bq25890_irq_handler_thread,
-					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
-					BQ25890_IRQ_PIN, bq);
-	if (ret)
-		return ret;
+	if (client->irq) {
+		ret = devm_request_threaded_irq(dev, client->irq, NULL,
+						bq25890_irq_handler_thread,
+						IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+						BQ25890_IRQ_PIN, bq);
+		if (ret)
+			return ret;
+	} else {
+		INIT_DELAYED_WORK(&bq->a3_poll_work, a3_poll_work);
+		schedule_delayed_work(&bq->a3_poll_work, msecs_to_jiffies(500));
+	}
 
 	if (!IS_ERR_OR_NULL(bq->usb_phy)) {
 		INIT_WORK(&bq->usb_work, bq25890_usb_work);
@@ -1550,6 +1566,8 @@ static int bq25890_probe(struct i2c_client *client)
 static void bq25890_remove(struct i2c_client *client)
 {
 	struct bq25890_device *bq = i2c_get_clientdata(client);
+
+	cancel_delayed_work_sync(&bq->a3_poll_work);
 
 	if (!IS_ERR_OR_NULL(bq->usb_phy)) {
 		usb_unregister_notifier(bq->usb_phy, &bq->usb_nb);

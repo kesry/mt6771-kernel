@@ -13,6 +13,8 @@
 #include <linux/mfd/syscon.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
+
+
 #include <linux/regmap.h>
 
 #include "mtu3.h"
@@ -312,6 +314,15 @@ int ssusb_host_suspend(struct ssusb_mtk *ssusb)
 	return 0;
 }
 
+/*
+ * A3: driving the OTG VBUS boost (IPPC VBUS bit) on this board powers the
+ * SoC down instead of supplying 5 V, so it is skipped unless explicitly
+ * enabled with mtu3_no_vbus=0.
+ */
+static bool mtu3_no_vbus = true;
+module_param(mtu3_no_vbus, bool, 0644);
+MODULE_PARM_DESC(mtu3_no_vbus, "Do not drive the OTG VBUS output (default: 1)");
+
 static void ssusb_host_setup(struct ssusb_mtk *ssusb)
 {
 	host_ports_num_get(ssusb);
@@ -324,7 +335,8 @@ static void ssusb_host_setup(struct ssusb_mtk *ssusb)
 	ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
 
 	/* if port0 supports dual-role, works as host mode by default */
-	ssusb_set_vbus(&ssusb->otg_switch, 1);
+	if (!mtu3_no_vbus)
+		ssusb_set_vbus(&ssusb->otg_switch, 1);
 }
 
 static void ssusb_host_cleanup(struct ssusb_mtk *ssusb)
@@ -362,6 +374,10 @@ int ssusb_host_init(struct ssusb_mtk *ssusb, struct device_node *parent_dn)
 
 void ssusb_host_exit(struct ssusb_mtk *ssusb)
 {
+	/* A3: nothing to undo if the host side was never initialised */
+	if (!ssusb->host_inited)
+		return;
 	of_platform_depopulate(ssusb->dev);
 	ssusb_host_cleanup(ssusb);
+	ssusb->host_inited = false;
 }

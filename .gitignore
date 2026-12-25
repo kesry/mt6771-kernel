@@ -178,3 +178,13 @@ sphinx_*/
 
 # Rust analyzer configuration
 /rust-project.json
+
+# A3: MediaTek 厂商无线/BT 代码，体积大且有版权，不入库
+# 用 script/import-vendor-wireless.sh 从厂商源码树导入
+/drivers/net/wireless/mediatek/btif/
+/drivers/net/wireless/mediatek/mt66xx/
+/drivers/staging/btif/
+/drivers/net/wireless/mediatek/gen3/
+/drivers/net/wireless/mediatek/gen4m/
+/drivers/net/wireless/mediatek/wmt/
+/drivers/net/wireless/mediatek/wmt-adaptor/

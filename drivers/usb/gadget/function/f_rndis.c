@@ -107,7 +107,7 @@ static struct usb_interface_descriptor rndis_control_intf = {
 	.bNumEndpoints =	1,
 	.bInterfaceClass =	USB_CLASS_COMM,
 	.bInterfaceSubClass =   USB_CDC_SUBCLASS_ACM,
-	.bInterfaceProtocol =   USB_CDC_ACM_PROTO_VENDOR,
+	.bInterfaceProtocol =   0x01, /* Windows RNDIS match Prot_01 */
 	/* .iInterface = DYNAMIC */
 };
 

@@ -996,3 +996,13 @@ config DRM_PANEL_XINPENG_XPP055C272
 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
 	  system interfaces.
 endmenu
+
+config DRM_PANEL_A3_NT36672
+	tristate "JDI nt36672 1080x2280 DSI panel (OPPO A3)"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here to enable the JDI nt36672 DSI video-mode panel found on
+	  the OPPO A3.  The panel is already initialised by the bootloader, so
+	  this driver only supplies the timings and attaches to mtk_dsi.

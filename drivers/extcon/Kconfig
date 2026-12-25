@@ -215,3 +215,10 @@ config EXTCON_RTK_TYPE_C
 	  This driver will detect the status of the type-c port.
 
 endif
+
+config EXTCON_A3_USB_ID
+	bool "OPPO A3 USB ID extcon (GPIO41)"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  Report EXTCON_USB_HOST from the MT6771 USB ID pin (GPIO 41) so that
+	  mtu3 can switch between device and host mode automatically.
