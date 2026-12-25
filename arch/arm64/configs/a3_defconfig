@@ -78,9 +78,8 @@ CONFIG_SCHED_SMT=y
 CONFIG_NUMA=y
 CONFIG_PARAVIRT=y
 CONFIG_COMPAT=y
-CONFIG_CMDLINE="console=ttyS0,921600n8 console=tty0 loglevel=7 panic=0 root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rootwait rw clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000 ramoops.ftrace_size=0x20000"
-CONFIG_CMDLINE_FORCE=y
-# CONFIG_EFI is not set
+CONFIG_CMDLINE=""
+# CONFIG_CMDLINE_FORCE is not set
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_VIRTUALIZATION=y
 CONFIG_KVM=y
@@ -128,17 +127,12 @@ CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
 CONFIG_NETFILTER_XT_MATCH_STATE=y
 CONFIG_NF_TABLES_ARP=y
 CONFIG_IP_NF_IPTABLES=y
-CONFIG_IP_NF_FILTER=y
-CONFIG_IP_NF_NAT=y
-CONFIG_IP_NF_TARGET_MASQUERADE=y
-CONFIG_IP_NF_MANGLE=y
 CONFIG_NF_TABLES_BRIDGE=y
 CONFIG_BRIDGE=y
 CONFIG_NET_SCHED=y
 CONFIG_NET_CLS_BASIC=y
 CONFIG_NET_CLS_FW=y
 CONFIG_NET_CLS_U32=y
-CONFIG_CFG80211=m
 CONFIG_NL80211_TESTMODE=y
 # CONFIG_CFG80211_WEXT is not set
 CONFIG_MAC80211=y
@@ -451,7 +445,6 @@ CONFIG_RTC_DRV_TEGRA=y
 CONFIG_RTC_DRV_SNVS=m
 CONFIG_RTC_DRV_BBNSM=m
 CONFIG_RTC_DRV_IMX_SC=m
-CONFIG_RTC_DRV_MT6397=m
 CONFIG_RTC_DRV_XGENE=y
 CONFIG_RTC_DRV_TI_K3=m
 CONFIG_DMADEVICES=y
@@ -763,7 +756,6 @@ CONFIG_NVMEM_IMX_OCOTP_ELE=m
 CONFIG_NVMEM_IMX_OCOTP_SCU=y
 CONFIG_NVMEM_LAYERSCAPE_SFP=m
 CONFIG_NVMEM_MESON_EFUSE=m
-CONFIG_NVMEM_MTK_EFUSE=y
 CONFIG_NVMEM_QCOM_QFPROM=y
 CONFIG_NVMEM_QCOM_SEC_QFPROM=m
 CONFIG_NVMEM_RMEM=m
@@ -817,11 +809,8 @@ CONFIG_HTE=y
 CONFIG_HTE_TEGRA194=y
 CONFIG_HTE_TEGRA194_TEST=m
 CONFIG_EXT4_FS=y
-CONFIG_EXT4_FS_POSIX_ACL=y
-CONFIG_EXT4_FS_SECURITY=y
 CONFIG_FANOTIFY=y
 CONFIG_FANOTIFY_ACCESS_PERMISSIONS=y
-CONFIG_QUOTA=y
 CONFIG_AUTOFS_FS=y
 CONFIG_FUSE_FS=y
 CONFIG_CUSE=m
@@ -834,9 +823,6 @@ CONFIG_HUGETLBFS=y
 CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_XZ=y
 CONFIG_SQUASHFS_ZSTD=y
-CONFIG_PSTORE=y
-CONFIG_PSTORE_CONSOLE=y
-CONFIG_PSTORE_RAM=y
 CONFIG_NFS_FS=y
 CONFIG_NFS_V2=y
 CONFIG_NFS_V4=y
@@ -891,9 +877,6 @@ CONFIG_CMA_SIZE_MBYTES=256
 CONFIG_IRQ_POLL=y
 CONFIG_PRINTK_TIME=y
 CONFIG_DEBUG_KERNEL=y
-CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
-CONFIG_DEBUG_INFO_REDUCED=y
-CONFIG_MAGIC_SYSRQ=y
 CONFIG_DEBUG_FS=y
 # CONFIG_SCHED_DEBUG is not set
 # CONFIG_FTRACE is not set
@@ -908,8 +891,233 @@ CONFIG_CORESIGHT_CTI=m
 CONFIG_MEMTEST=y
 
 
-CONFIG_MTK_WCN_CONSYS=m
-CONFIG_MTK_WCN_GEN3=m
-CONFIG_MTK_WCN_BT_HCI=m
 CONFIG_BT=m
 CONFIG_BT_LE=y
+# --- merged kernel/6.18/config.fragment + build-kernel.sh options ---
+# Extra kernel options for OPPO A3 (MT6771) on fnOS.
+#
+# Appended to arch/arm64/configs/a3_defconfig before the build. Everything here
+# is additive: nothing is disabled, so the boot path (eMMC, clocks, display)
+# stays on the configuration that is known to run on this board.
+#
+# Kept in the repository (kernel/<version>/config.fragment) rather than inline in
+# Tools/build-kernel.sh so the kernel inputs live together and cannot be
+# overwritten by an upstream change.
+
+# pstore/ramoops: the console is a USB gadget that dies with the kernel, so this
+# is the only way to keep an oops across a reboot.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+
+# Per-task I/O accounting for fnOS monitoring.
+# init/Kconfig chain: TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING; without the
+# middle symbol the last one is dropped silently.
+CONFIG_TASKSTATS=y
+CONFIG_TASK_XACCT=y
+CONFIG_TASK_IO_ACCOUNTING=y
+
+# LZ4: fnOS compresses with lz4 by default (zram, squashfs images). The board
+# defconfig only carries XZ and ZSTD, so zram came up with
+#   "zramswap: Error: setting compression algo to lz4"
+# and never initialised.
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_CRYPTO_LZ4HC=y
+CONFIG_SQUASHFS_LZ4=y
+
+# zram switched to per-backend symbols in 6.12: without ZRAM_BACKEND_LZ4 the
+# compressor is not even offered, and the defconfig default stays lzo-rle.
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+
+# Generic MTK power-domain driver: MT6771 has no upstream description yet, so
+# kernel/6.12.115/patches/0008 added one (DIS + VDEC); the board patch
+# carries it forward to 6.18. Without it the VDEC
+# registers read back as zero because the MTCMOS domain stays off.
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+CONFIG_MTK_SCPSYS=y
+
+# 6.18 connectivity stack (cosmo-linux618) Kconfig symbols; source in
+# kernel/6.18/connectivity/. CFG80211 / NL80211_TESTMODE / BT / BT_LE and the
+# absence of CFG80211_WEXT are set in a3_defconfig by the board patch.
+# The board patch sets these symbols in a3_defconfig already; repeat them here
+# as the single source of truth for the 6.18 connectivity configuration.
+
+# The bring-up defconfig enables DWARF debug info, which makes vmlinux hundreds of
+# megabytes. objcopy then fails to lay out arch/arm64/boot/Image ("file truncated"
+# with negative section offsets). Debug info is not needed to bring WiFi up, and
+# turning it off also cuts the build time.
+# The board defconfig enables two other debug-info choices; unset them first
+# so the single "None" choice survives Kconfig's choice resolution.
+# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
+# CONFIG_DEBUG_INFO_REDUCED is not set
+CONFIG_DEBUG_INFO_NONE=y
+
+# The ESP is a FAT32 partition and the rootfs has to mount it: a3-boot-ok clears
+# the GRUB boot-attempt marker there, which is what keeps the automatic fallback
+# from latching on the recovery kernel after two boots.
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_MSDOS_FS=y
+
+# FAT cannot be mounted without a codepage: vfat calls
+# nls_load_charset(NLS_DEFAULT_CHARSET) and fails with "bad superblock" when the
+# codepage is missing. NLS_DEFAULT is iso8859-1 and FAT files carry a 437 codepage.
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+
+
+# cosmo CONSYS WMT needs the MT6397 RTC header; a module (=m) does not define
+# CONFIG_RTC_DRV_MT6397 for #ifdef, so wmt_detect_pwr.c falls back to a vendor-only
+# mtk_rtc.h that we do not ship. Built-in y is what cosmo uses.
+CONFIG_RTC_DRV_MT6397=y
+
+# eFuse: the DSI PHY (mipi_tx0) takes its calibration data from
+# nvmem-cells = <&mipi_tx_calibration> on the MT8183 efuse node, so the display
+# path of the experimental mt8183.dtsi board file cannot probe without this.
+# Harmless for the flat a3.dtb, which has no efuse consumer.
+CONFIG_NVMEM_MTK_EFUSE=y
+
+# EFI stub. GRUB in EFI mode refuses a kernel that has no PE/COFF header:
+#   grub-core/loader/efi/linux.c:
+#     if ((lh->code0 & 0xffff) != GRUB_PE32_MAGIC)
+#       return grub_error (GRUB_ERR_NOT_IMPLEMENTED_YET,
+#         N_("plain image kernel not supported - rebuild with CONFIG_(U)EFI_STUB enabled"));
+# The 6.12 build that boots has CONFIG_EFI=y + CONFIG_EFI_STUB=y (its Image starts
+# with "MZ"); ours started with a bare branch instruction, so GRUB rejected it and
+# the board just rebooted. Keep this set identical to the 6.12 reference.
+CONFIG_EFI=y
+CONFIG_EFI_STUB=y
+CONFIG_EFI_GENERIC_STUB=y
+CONFIG_EFI_ARMSTUB_DTB_LOADER=y
+CONFIG_EFI_PARAMS_FROM_FDT=y
+CONFIG_EFI_ESRT=y
+CONFIG_EFI_EARLYCON=y
+CONFIG_EFI_VARS_PSTORE=y
+CONFIG_EFIVAR_FS=m
+
+# Framebuffer console. Neither the 6.12 nor the 6.18 config has any fbdev driver,
+# so the screen keeps showing whatever GRUB drew and a booting kernel looks like a
+# hang. The flat device tree carries LK's framebuffer (simple-framebuffer at
+# 0x77440000, 1080x2280, stride 4352) and the EFI stub can pass the GOP one, so
+# simpledrm gives us a text console on the panel from early boot on.
+CONFIG_SYSFB=y
+CONFIG_SYSFB_SIMPLEFB=y
+CONFIG_DRM_SIMPLEDRM=y
+
+# ---------------------------------------------------------------------------
+# Parity with the 6.12 patch set (kernel/6.12.115/patches/0006 and 0007).
+#
+# 0006 exists because fnOS identifies the machine through SMBIOS/DMI: on arm64
+# CONFIG_DMI depends on CONFIG_EFI, and without DMI the fnOS sysinfo service
+# crashes and every Web API call returns 502. PCI/PCI_MSI come along with it
+# (the arm64 DMI code and several subsystems expect the PCI core to exist).
+#
+# 0007 is what fnOS storage needs: device-mapper (LUKS, snapshots, thin pools,
+# RAID), MD, SCSI disk support, btrfs, quotas and the ext4 ACLs. ZFS stays out:
+# OpenZFS is out of tree and Tools/build-kernel.sh clears CONFIG_ZFS for exactly
+# that reason.
+# ---------------------------------------------------------------------------
+CONFIG_PCI=y
+CONFIG_PCI_MSI=y
+CONFIG_DMI_SYSFS=y
+CONFIG_FW_CFG_SYSFS=y
+CONFIG_FW_CFG_SYSFS_CMDLINE=y
+
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_CHR_DEV_SG=y
+CONFIG_MD=y
+CONFIG_BLK_DEV_DM=y
+CONFIG_DM_CRYPT=y
+CONFIG_DM_SNAPSHOT=y
+CONFIG_DM_THIN_PROVISIONING=y
+CONFIG_DM_MIRROR=y
+CONFIG_DM_RAID=y
+CONFIG_TARGET_CORE=y
+
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_BTRFS_FS=y
+CONFIG_BTRFS_FS_POSIX_ACL=y
+CONFIG_QUOTA=y
+CONFIG_QFMT_V1=y
+CONFIG_QFMT_V2=y
+
+# Legacy iptables NAT/filter/mangle, as the 6.12 build had.
+#
+# 6.18 moved the old iptables match/target set behind NETFILTER_XTABLES_LEGACY
+# and IP_NF_IPTABLES_LEGACY (net/ipv4/netfilter/Kconfig:14-22 says the legacy
+# tables are "not needed if you are using iptables over nftables"). nftables NAT
+# is already on (NFT_NAT/NFT_MASQ/NF_NAT_MASQUERADE), but fnOS may drive
+# iptables-legacy, so keep both paths working rather than betting on one.
+CONFIG_NETFILTER_XTABLES_LEGACY=y
+CONFIG_IP_NF_IPTABLES_LEGACY=y
+CONFIG_IP_NF_FILTER=y
+CONFIG_IP_NF_NAT=y
+CONFIG_IP_NF_TARGET_MASQUERADE=y
+CONFIG_IP_NF_MANGLE=y
+CONFIG_NETFILTER_XT_NAT=y
+CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+
+# md linear personality, present in 6.12.
+CONFIG_MD_LINEAR=m
+
+#
+# Hang and lockup detection.
+#
+# The board hangs occasionally (RCU stall across all CPUs, no serial console, no
+# keyboard to scroll the framebuffer). ramoops is already wired up, but a stall
+# only reaches pstore if the kernel panics, and the panic path needs a detector
+# that exists. Without these options /proc/sys/kernel/hung_task_panic,
+# softlockup_panic and hung_task_timeout_secs simply do not exist, which is
+# exactly what happened on 2026-12-07 when trying to arm the capture.
+#
+# panic_on_rcu_stall works without them (CONFIG_RCU_STALL_COMMON is already in),
+# so the RCU case could be armed; these add the other two so a hard hang with
+# interrupts off cannot slip through silently.
+CONFIG_DETECT_HUNG_TASK=y
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=45
+CONFIG_BOOTPARAM_HUNG_TASK_PANIC=y
+CONFIG_SOFTLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=y
+CONFIG_HARDLOCKUP_DETECTOR=y
+CONFIG_BOOTPARAM_HARDLOCKUP_PANIC=y
+CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
+# Let the panic path write the tail of dmesg into ramoops before the reset.
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_MAGIC_SYSRQ=y
+CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1
+
+# Let debugfs drive clocks by hand during bring-up:
+#   echo 1 > /sys/kernel/debug/clk/<name>/clk_prepare_enable
+# Without this the file is created 0444 and even root gets EACCES, which is what
+# happened on 2026-12-07 while trying to power the VDEC gates by hand.
+CONFIG_CLOCK_ALLOW_WRITE_DEBUGFS=y
+
+# --- build-kernel.sh options ---
+CONFIG_MTK_COMBO=y
+CONFIG_MTK_COMBO_CHIP_CONSYS_6771=y
+CONFIG_MTK_COMBO_COMM=y
+CONFIG_MTK_COMBO_WIFI=y
+CONFIG_MTK_COMBO_BT=y
+CONFIG_MTK_BTIF=y
+CONFIG_CFG80211=m
+# CONFIG_MTK_WCN_CONSYS is not set
+# CONFIG_MTK_WCN_GEN3 is not set
+# CONFIG_MTK_WCN_BT_HCI is not set
+CONFIG_MTK_A3_HWCODEC_VENDOR=y
+CONFIG_MTK_A3_VPU=m
+CONFIG_MTK_A3_VIDEOCODEC=m
+CONFIG_MTK_A3_SCPSYS=y
+CONFIG_MTK_A3_GCON=m
+CONFIG_MTK_A3_SMI=m
+CONFIG_MTK_A3_APMIXED=m
+CONFIG_MTK_A3_CCCI_PROBE=y
+CONFIG_MTK_A3_CCCI_UTIL=y
+CONFIG_MTK_A3_ECCI=y
+CONFIG_MTK_MD1_SUPPORT=12
+CONFIG_MTK_A3_CCCI_DT_CLOCKS=y
