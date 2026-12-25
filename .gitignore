@@ -188,3 +188,6 @@ sphinx_*/
 /drivers/net/wireless/mediatek/gen4m/
 /drivers/net/wireless/mediatek/wmt/
 /drivers/net/wireless/mediatek/wmt-adaptor/
+
+# Never track workspace credentials
+/security/

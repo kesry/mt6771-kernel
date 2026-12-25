@@ -79,13 +79,12 @@ CONFIG_SCHED_SMT=y
 CONFIG_NUMA=y
 CONFIG_PARAVIRT=y
 CONFIG_COMPAT=y
-CONFIG_CMDLINE="console=ttyS0,921600n8 console=tty0 loglevel=7 panic=0 root=PARTUUID=6fce83a6-5273-4748-1145-c205ebb4b8ad rootwait rw clk_ignore_unused pd_ignore_unused fw_devlink=off ramoops.mem_address=0x54410000 ramoops.mem_size=0xE0000 ramoops.console_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000 ramoops.ftrace_size=0x20000"
-CONFIG_CMDLINE_FORCE=y
+CONFIG_CMDLINE=""
+# CONFIG_CMDLINE_FORCE is not set
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_VIRTUALIZATION=y
 CONFIG_KVM=y
 CONFIG_A3_GPU_PWR=y
-CONFIG_A3_CONSYS_PWR=y
 CONFIG_A3_MTU3_IGNORE_CLKCHECK=y
 CONFIG_JUMP_LABEL=y
 CONFIG_MODULES=y
@@ -832,7 +831,7 @@ CONFIG_RZ_MTU3_CNT=m
 CONFIG_HTE=y
 CONFIG_HTE_TEGRA194=y
 CONFIG_HTE_TEGRA194_TEST=m
-CONFIG_ZFS=y
+# CONFIG_ZFS is not set
 CONFIG_EXT4_FS=y
 CONFIG_EXT4_FS_POSIX_ACL=y
 CONFIG_EXT4_FS_SECURITY=y
@@ -855,9 +854,7 @@ CONFIG_HUGETLBFS=y
 CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_XZ=y
 CONFIG_SQUASHFS_ZSTD=y
-CONFIG_PSTORE=y
 CONFIG_PSTORE_CONSOLE=y
-CONFIG_PSTORE_RAM=y
 CONFIG_NFS_FS=y
 CONFIG_NFS_V2=y
 CONFIG_NFS_V4=y
@@ -910,8 +907,6 @@ CONFIG_CMA_SIZE_MBYTES=256
 CONFIG_IRQ_POLL=y
 CONFIG_PRINTK_TIME=y
 CONFIG_DEBUG_KERNEL=y
-CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=y
-CONFIG_DEBUG_INFO_REDUCED=y
 CONFIG_MAGIC_SYSRQ=y
 CONFIG_DEBUG_FS=y
 # CONFIG_SCHED_DEBUG is not set
@@ -925,3 +920,89 @@ CONFIG_CORESIGHT_STM=m
 CONFIG_CORESIGHT_CPU_DEBUG=m
 CONFIG_CORESIGHT_CTI=m
 CONFIG_MEMTEST=y
+
+# CONFIG_LOCALVERSION_AUTO is not set
+
+# --- merged kernel/6.12.115/config.fragment ---
+# Extra kernel options for OPPO A3 (MT6771) on fnOS.
+#
+# Appended to arch/arm64/configs/a3_defconfig before the build. Everything here
+# is additive: nothing is disabled, so the boot path (eMMC, clocks, display)
+# stays on the configuration that is known to run on this board.
+#
+# Kept in the repository (kernel/<version>/config.fragment) rather than inline in
+# Tools/build-kernel.sh so the kernel inputs live together and cannot be
+# overwritten by an upstream change.
+
+# pstore/ramoops: the console is a USB gadget that dies with the kernel, so this
+# is the only way to keep an oops across a reboot.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_RAM=y
+
+# Per-task I/O accounting for fnOS monitoring.
+# init/Kconfig chain: TASKSTATS -> TASK_XACCT -> TASK_IO_ACCOUNTING; without the
+# middle symbol the last one is dropped silently.
+CONFIG_TASKSTATS=y
+CONFIG_TASK_XACCT=y
+CONFIG_TASK_IO_ACCOUNTING=y
+
+# LZ4: fnOS compresses with lz4 by default (zram, squashfs images). The board
+# defconfig only carries XZ and ZSTD, so zram came up with
+#   "zramswap: Error: setting compression algo to lz4"
+# and never initialised.
+CONFIG_LZ4_COMPRESS=y
+CONFIG_LZ4_DECOMPRESS=y
+CONFIG_CRYPTO_LZ4=y
+CONFIG_CRYPTO_LZ4HC=y
+CONFIG_SQUASHFS_LZ4=y
+
+# zram switched to per-backend symbols in 6.12: without ZRAM_BACKEND_LZ4 the
+# compressor is not even offered, and the defconfig default stays lzo-rle.
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_LZ4=y
+
+# Generic MTK power-domain driver: MT6771 has no upstream description yet, so
+# kernel/6.12.115/patches/0008 adds one (DIS + VDEC). Without it the VDEC
+# registers read back as zero because the MTCMOS domain stays off.
+CONFIG_MTK_SCPSYS_PM_DOMAINS=y
+CONFIG_MTK_SCPSYS=y
+
+# Vendor connectivity stack (WMT + gen4m WLAN + BTIF), imported by
+# Tools/fetch-vendor-wireless.sh when WIFI_VENDOR=1.
+# CONSYS_6771 is the MT6771 combo option; the vendor Makefile had gen4m gated on
+# CONSYS_6765 only, which build-kernel.sh extends.
+CONFIG_MTK_COMBO=y
+CONFIG_MTK_COMBO_CHIP_CONSYS_6771=y
+CONFIG_WLAN_DRV_BUILD_IN=y
+CONFIG_MTK_BTIF=y
+
+# The vendor connectivity stack brings its own CONNSYS power sequencing and binds
+# the "mediatek,mt6771-consys" node itself (apwmt_of_ids in mtk_wcn_consys_hw.c).
+# The mainline bring-up drivers from patch 0005 claim the same node and power the
+# domain themselves, so they must stay off while the vendor stack is built in.
+# CONFIG_A3_CONSYS_PWR is left out below as well for the same reason.
+# CONFIG_A3_CONSYS is not set
+# CONFIG_A3_CONSYS_PWR is not set
+
+# The bring-up defconfig enables DWARF debug info, which makes vmlinux hundreds of
+# megabytes. objcopy then fails to lay out arch/arm64/boot/Image ("file truncated"
+# with negative section offsets). Debug info is not needed to bring WiFi up, and
+# turning it off also cuts the build time.
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_DEBUG_INFO_REDUCED is not set
+# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
+
+# The ESP is a FAT32 partition and the rootfs has to mount it: a3-boot-ok clears
+# the GRUB boot-attempt marker there, which is what keeps the automatic fallback
+# from latching on the recovery kernel after two boots.
+CONFIG_FAT_FS=y
+CONFIG_VFAT_FS=y
+CONFIG_MSDOS_FS=y
+
+# FAT cannot be mounted without a codepage: vfat calls
+# nls_load_charset(NLS_DEFAULT_CHARSET) and fails with "bad superblock" when the
+# codepage is missing. NLS_DEFAULT is iso8859-1 and FAT files carry a 437 codepage.
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+
