@@ -21,6 +21,19 @@
 - 适配内容参考旧项目：设备树（MT6771 / OPPO A3）、eMMC、PMIC MT6358、显示 / 触控、
   USB、Wi-Fi / BT（MT6631 / CONSYS / WMT）、VPU 等。
 
+## `padt00-v6.18.58` 的来源
+
+| 项 | 来源 |
+| --- | --- |
+| 上游基线 | kernel.org `linux-6.18.58.tar.xz`，sha256 `069b19f9032c4dac8149ae4b6520c35debca0f42a9f6d52ee55ba6ca9b818013` |
+| 板级补丁 | 旧项目 `edk2-mt6771/kernel/6.18/patches/` 的 0001–0008，已按顺序合入内核树（仓库内不保留补丁文件） |
+| connectivity | 旧项目 `kernel/6.18/connectivity/` → `drivers/misc/mediatek-connectivity/` |
+| modem | 旧项目 `kernel/6.18/ccci/`、`ccci_util/`、`ccci_probe/` → `drivers/misc/mediatek-ccci*` |
+| 硬件编解码 | 旧项目 `kernel/6.18/vpu/` → `drivers/misc/mediatek-a3codec/` |
+| 配置 | 旧项目 `kernel/6.18/config.fragment` + 构建脚本选项合并进 `arch/arm64/configs/a3_defconfig` |
+
+旧项目的 `kernel/6.18/pinctrl/`（out-of-tree 模块）、`fnnas/kmod/`、`tools/a3-peek/` 等不属于内核树，未迁入本仓库。
+
 ## 约定
 
 - 构建产物不入库；构建放 CI / 远端构建机。
