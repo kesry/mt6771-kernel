@@ -8,6 +8,7 @@ DTC_FLAGS_mt6771-oppo-a3 := -@
 # cannot rot, not installed by default (Tools/build-kernel.sh stages a3.dtb only).
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3-mainline.dtb
 DTC_FLAGS_mt6771-oppo-a3-mainline := -@
+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6771-oppo-a3-padt00.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
